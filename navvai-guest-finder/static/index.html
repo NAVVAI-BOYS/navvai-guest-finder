@@ -139,6 +139,9 @@ textarea{min-height:96px;resize:vertical}
 .targets{display:grid;grid-template-columns:1fr 1fr 1fr 1.4fr;gap:0 18px;align-items:end;background:#FFF6EC;border:1px solid #FFD9B0;border-radius:10px;padding:4px 14px 12px;margin-bottom:6px}
 .targets p{margin:0 0 10px;font-size:13px}
 .banner{background:#FFF1E3;color:#7A3E00;border:1px solid #FFD2A6;border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:14px}
+.banner.alert{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.banner.alert .sp{flex:1}
+.banner.alert a.btn{text-decoration:none}
 .banner.red{background:#FDECEA;border-color:#F5C2BC;color:#7A1F16}
 .toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:var(--navy);color:#fff;padding:11px 18px;border-radius:10px;display:none;z-index:50;box-shadow:0 6px 24px rgba(0,0,0,.2);max-width:90vw}
 #login{position:fixed;inset:0;background:var(--navy);display:none;align-items:center;justify-content:center;z-index:60}
@@ -409,7 +412,7 @@ $("#logoutBtn").onclick = async () => { await api("/api/logout", {method: "POST"
 // ---------------------------------------------------------------- state and header
 async function loadState(keep) {
   const st = await api("/api/state");
-  S.clients = st.clients; S.sources = st.sources; S.storage = st.storage;
+  S.clients = st.clients; S.sources = st.sources; S.storage = st.storage; S.alerts = st.alerts || []; S.alertsEmail = st.alerts_email;
   if (!keep || !client()) {
     const saved = localGet("gf_client");
     S.cid = (S.clients.find(c => c.id === saved) || S.clients[0] || {}).id || null;
@@ -426,7 +429,13 @@ function renderTop() {
   const src = S.sources, b = [];
   if (S.storage === "ephemeral") b.push(`<div class="banner">Storage is temporary: the Render disk is missing, so the next deploy wipes leads and the contacted record. Add the disk at /var/data.</div>`);
   if (S.storage === "none") b.push(`<div class="banner red">No storage at all: nothing is being saved. Check the Render disk.</div>`);
+  for (const a of (S.alerts || [])) {
+    b.push(`<div class="banner red alert"><b>${esc(a.message)}</b> <span class="mut">${new Date(a.date).toLocaleString()}${S.alertsEmail ? " \u00B7 emailed to you" : ""}</span>
+      <span class="sp"></span>${a.link ? `<a class="btn small" href="${esc(a.link)}" target="_blank" rel="noopener">Top up</a>` : ""}
+      <button class="btn ghost small" data-clear="${esc(a.id)}">Clear</button></div>`);
+  }
   $("#banners").innerHTML = b.join("");
+  $$("[data-clear]").forEach(x => x.onclick = async () => { await api(`/api/alerts/${x.dataset.clear}/clear`, {method: "POST"}); await loadState(true); });
   const c = client(); if (!c) return;
   $("#clientName").textContent = c.name;
   $("#clientIcp").textContent = (c.icp.summary || "No ICP summary yet. Add one under ICP and settings.") + (c.last_run ? ` · Last run ${new Date(c.last_run).toLocaleString()}` : "");

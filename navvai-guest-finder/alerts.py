@@ -1,0 +1,68 @@
+"""Alerts when a paid service runs out of credits or rejects its key. Shown on the site; emailed when Resend is set up."""
+import json
+import os
+import re
+import threading
+import urllib.request
+
+import store
+
+SERVICES = {
+    "Prospeo": "https://app.prospeo.io/billing",
+    "Anymailfinder": "https://anymailfinder.com/account/billing",
+    "Apify": "https://console.apify.com/billing",
+    "Anthropic": "https://console.anthropic.com/settings/billing",
+    "Instantly": "https://app.instantly.ai/app/settings/billing",
+}
+
+_LIMIT = re.compile(r"HTTP Error (401|402|403)|credit|quota|insufficient|payment required|usage limit|limit exceeded|"
+                    r"monthly limit|invalid.{0,10}key|unauthori[sz]ed", re.I)
+
+
+def is_limit_error(err):
+    """True when an error means the account is out of credits, over its limit, or the key is wrong."""
+    return bool(_LIMIT.search(str(err)))
+
+
+def raise_alert(service, problem):
+    """Adds an alert unless the same service already has one open. Emails it when Resend is configured."""
+    data = store.load()
+    alerts = data.setdefault("alerts", [])
+    if any(a["service"] == service and not a.get("cleared") for a in alerts):
+        return
+    msg = f"{service}: {problem}"
+    alerts.insert(0, {"id": store.new_id(), "service": service, "message": msg, "date": store.now(),
+                      "link": SERVICES.get(service, ""), "cleared": False})
+    del alerts[50:]
+    store.save()
+    print(f"ALERT {msg}", flush=True)
+    threading.Thread(target=_email, args=(service, msg), daemon=True).start()
+
+
+def check(service, err):
+    """Call with any error from a paid service. Raises an alert when it looks like a limit or key problem."""
+    if is_limit_error(err):
+        text = str(err)
+        if re.search(r"401|invalid.{0,10}key|unauthori[sz]ed", text, re.I):
+            problem = "the API key was rejected. Check it in Render."
+        else:
+            problem = "out of credits or over the plan limit. Top up to keep this working."
+        raise_alert(service, problem)
+        return True
+    return False
+
+
+def _email(service, msg):
+    key, to = os.environ.get("RESEND_API_KEY"), os.environ.get("ALERT_EMAIL")
+    if not (key and to) or os.environ.get("FIXTURE_DIR"):
+        return
+    body = {"from": os.environ.get("ALERT_FROM", "Guest Finder <onboarding@resend.dev>"),
+            "to": [x.strip() for x in to.split(",") if x.strip()],
+            "subject": f"Guest Finder: {service} needs attention",
+            "text": f"{msg}\n\nTop up or check it here: {SERVICES.get(service, '')}\n\nSent by the Navvai Guest Finder."}
+    req = urllib.request.Request("https://api.resend.com/emails", data=json.dumps(body).encode(), method="POST",
+                                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(req, timeout=15).read()
+    except Exception as e:  # noqa: BLE001
+        print(f"ALERT email failed: {e}", flush=True)

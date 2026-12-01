@@ -45,6 +45,12 @@ def fetch(url, data=None, headers=None, timeout=20):
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.read()
+    except urllib.error.HTTPError as e:
+        try:
+            detail = e.read().decode("utf-8", "replace")[:200]
+        except Exception:  # noqa: BLE001
+            detail = ""
+        raise SourceError(f"{url.split('?')[0]}: {e} {detail}".strip()) from e
     except Exception as e:  # noqa: BLE001
         raise SourceError(f"{url.split('?')[0]}: {e}") from e
 

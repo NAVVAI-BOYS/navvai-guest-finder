@@ -12,6 +12,7 @@ import time
 
 from flask import Flask, Response, jsonify, request, send_from_directory, session
 
+import alerts
 import enrich
 import lanes
 import sources
@@ -267,7 +268,18 @@ def state():
                             "reed": bool(os.environ.get("REED_API_KEY")),
                             "emails": bool(os.environ.get("ANYMAILFINDER_API_KEY") or os.environ.get("PROSPEO_API_KEY")),
                             "prospeo": bool(os.environ.get("PROSPEO_API_KEY")),
-                            "apple": True})
+                            "apple": True},
+                   alerts=[a for a in data.get("alerts", []) if not a.get("cleared")],
+                   alerts_email=bool(os.environ.get("RESEND_API_KEY") and os.environ.get("ALERT_EMAIL")))
+
+
+@app.post("/api/alerts/<aid>/clear")
+def clear_alert(aid):
+    for a in load().get("alerts", []):
+        if a["id"] == aid:
+            a["cleared"] = True
+    save()
+    return jsonify(ok=True)
 
 
 @app.post("/api/clients")
@@ -361,6 +373,7 @@ def draft_icp(name, website, notes):
     try:
         return sources.claude_icp(name, site_text, notes), ""
     except sources.SourceError as e:
+        alerts.check("Anthropic", e)
         return None, str(e)[:200]
 
 
@@ -714,6 +727,8 @@ def push(cid):
                          "domain": r["website"]})
         except sources.SourceError as e:
             failed.append({"email": r["email"], "error": str(e)[:160]})
+            if alerts.check("Instantly", e):
+                break
             if len(failed) >= 5 and sent == 0:
                 break  # key or campaign is wrong; stop rather than fail 500 times
     add_contacted(cid, done, f"Instantly {batch['lane']} campaign")
@@ -736,6 +751,10 @@ def _pick(cid, lane, keys, statuses):
     return sorted(rows, key=lambda l: l.get("score", 0), reverse=True)
 
 
+class AmfStop(Exception):
+    pass
+
+
 def do_find_emails(cid, lane, keys):
     RUNS[cid] = {"running": True, "log": [], "started": now()}
     lines = RUNS[cid]["log"]
@@ -754,6 +773,15 @@ def do_find_emails(cid, lane, keys):
         tally = {"Prospeo": 0, "Anymailfinder": 0}
         stop = {"prospeo": None}
 
+        def amf(fn, *a):
+            try:
+                return fn(*a)
+            except sources.SourceError as e:
+                if alerts.check("Anymailfinder", e):
+                    stop["amf"] = True
+                    raise AmfStop() from e
+                raise
+
         def one(l):
             found = []
             if lane == "podcast":
@@ -763,19 +791,24 @@ def do_find_emails(cid, lane, keys):
                         r = sources.prospeo_person(l["name"], l.get("domain", ""), l.get("company", ""))
                     except sources.ProspeoStop as e:
                         stop["prospeo"] = str(e)
+                        alerts.check("Prospeo", e) or alerts.raise_alert("Prospeo", str(e).replace("Prospeo: ", ""))
                         r = None
                     except sources.SourceError:
                         r = None
                     if r and r["email"]:
                         r["provider"] = "Prospeo"
                 if (not r or not r["email"]) and has_amf:
-                    r = sources.amf_person(l["name"], l.get("domain", ""), l.get("company", ""))
+                    if stop.get("amf"):
+                        return None  # not looked up; the lead keeps its status
+                    r = amf(sources.amf_person, l["name"], l.get("domain", ""), l.get("company", ""))
                     r["provider"] = "Anymailfinder"
                 if r and r["email"]:
                     found.append({**r, "name": l["name"], "title": l.get("title") or r["title"]})
             else:
                 for cat in (l.get("invite") or ["ceo"])[:5]:
-                    r = sources.amf_decision_maker(cat, l.get("domain", ""), l.get("company", ""))
+                    if stop.get("amf"):
+                        return None if not found else found
+                    r = amf(sources.amf_decision_maker, cat, l.get("domain", ""), l.get("company", ""))
                     r["provider"] = "Anymailfinder"
                     if r["email"] and all(r["email"] != f["email"] for f in found):
                         found.append(r)
@@ -784,14 +817,18 @@ def do_find_emails(cid, lane, keys):
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=5) as pool:
             futs = {l["key"]: pool.submit(one, l) for l in rows}
-        got = skipped = 0
+        got = skipped = untouched = 0
         for l in rows:
             try:
                 contacts = futs[l["key"]].result()
+            except AmfStop:
+                untouched += 1
+                continue
             except sources.SourceError as e:
                 log(f"{l.get('name') or l['company']}: {str(e)[:120]}")
-                if "not set" in str(e):
-                    break
+                continue
+            if contacts is None:
+                untouched += 1
                 continue
             for c in contacts:
                 tally[c.get("provider", "Anymailfinder")] = tally.get(c.get("provider", "Anymailfinder"), 0) + 1
@@ -803,6 +840,8 @@ def do_find_emails(cid, lane, keys):
         save()
         if stop["prospeo"]:
             log(f"{stop['prospeo']}, so Anymailfinder was used for the rest")
+        if stop.get("amf"):
+            log(f"Anymailfinder is out of credits or rejected the key, so {untouched} leads were not looked up and stay as they were")
         if use_prospeo:
             log(f"Emails found: {tally.get('Prospeo', 0)} by Prospeo, {tally.get('Anymailfinder', 0)} by Anymailfinder")
         log(f"Done. {got} of {len(rows)} have a verified email and are ready to send"
@@ -851,6 +890,8 @@ def send_ready(cid):
                                                            "company_name": l.get("company", ""), "website": l.get("domain", "")})
             except sources.SourceError as e:
                 failed.append({"email": p["email"], "error": str(e)[:160]})
+                if alerts.check("Instantly", e):
+                    break
                 if len(failed) >= 5 and sent == 0:
                     break
                 continue

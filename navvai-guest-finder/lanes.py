@@ -2,6 +2,7 @@
 import datetime as dt
 import re
 
+import alerts
 import sources
 from store import norm, norm_company, norm_domain
 
@@ -139,6 +140,7 @@ def run_podcast(icp, log, host_names=None):
             parsed[start:start + len(chunk)] = got
     except sources.SourceError as e:
         log(f"AI guest reading failed, using pattern matching instead: {e}")
+        alerts.check("Anthropic", e)
         parsed = [None] * len(episodes)
         used_ai = False
     for i, ep in enumerate(episodes):
@@ -252,6 +254,7 @@ def run_hiring(icp, log):
             used.append(f"LinkedIn via Apify ({len(got)})")
     except sources.SourceError as e:
         log(f"Apify failed: {e}")
+        alerts.check("Apify", e)
     try:
         got = sources.adzuna_jobs(kws, countries)
         if got is not None:

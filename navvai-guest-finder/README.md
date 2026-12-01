@@ -40,6 +40,7 @@ If the page shows a yellow storage banner, the disk is missing and a redeploy wi
 | `PODCASTINDEX_KEY` and `PODCASTINDEX_SECRET` | Optional | Free from api.podcastindex.org. More shows than Apple alone. |
 | `YOUTUBE_API_KEY` | Optional | Free from Google Cloud (YouTube Data API v3). Adds podcast episodes posted on YouTube. About 100 searches a day free. |
 | `REED_API_KEY` | Optional | Free from reed.co.uk/developers. UK job ads, used when a client's countries include gb. |
+| `RESEND_API_KEY` and `ALERT_EMAIL` | Optional | Emails you when a paid service runs out of credits or rejects its key. Free key from resend.com. Until you verify your domain with Resend, it can only email the address you signed up with. |
 | `APIFY_ACTOR` | Optional | Defaults to `om_kh~linkedin-jobs-scraper`. Change only if you swap scrapers. |
 | `AUTO_RUNS` | Optional | `1` by default. Set to `0` to stop the once a day runs. |
 
@@ -82,12 +83,17 @@ Any word from the "rule a lead out" list caps the score at 2. The reasons for ev
 
 Keep the `lead_key` column through your email finder if you can. The upload then marks the right leads as contacted.
 
+## Alerts
+
+When Prospeo, Anymailfinder, Apify, Anthropic or Instantly runs out of credits or rejects its key, a red box appears at the top of the site with a Top up link, and an email goes out if Resend is set up. Leads that could not be looked up keep their status, so nothing is lost. Press Clear once it is sorted.
+
 ## Files
 
 - `app.py`: the site and API
 - `lanes.py`: podcast guest and hiring logic
 - `sources.py`: Apple Podcasts, feeds, Apify, Adzuna, Instantly, optional AI
 - `store.py`: storage on the Render disk
+- `alerts.py`: out of credits and bad key alerts
 - `static/index.html`: the page
 
 ## First live run: what to check
