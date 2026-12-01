@@ -190,11 +190,11 @@ textarea{min-height:96px;resize:vertical}
   <section class="view on" id="v-leads">
     <div class="lanes">
       <div class="lane on" data-lane="podcast">
-        <h2><span class="dot"></span>Podcast guests</h2>
-        <p>People in the ICP who have been a guest on other shows lately. They already say yes to podcasts.</p>
+        <h2><span class="dot"></span>Podcast guests and speakers</h2>
+        <p>People in the ICP who have been a guest on other shows or are speaking at events. They already say yes to being on stage.</p>
         <div class="runrow">
-          <label>Find <select data-amt="podcast" aria-label="How many podcast guests"></select> new</label>
-          <button class="btn" data-run="podcast">Find podcast guests</button>
+          <label>Find <select data-amt="podcast" aria-label="How many people"></select> new</label>
+          <button class="btn" data-run="podcast">Find people</button>
         </div>
         <div class="stats" data-stats="podcast"></div>
         <div class="srcs" data-srcs="podcast"></div>
@@ -255,7 +255,7 @@ textarea{min-height:96px;resize:vertical}
       <h2>Upload a file with emails</h2>
       <p class="sub">Only needed if you find emails outside the app. Any CSV with an email column works. Anyone already contacted is taken out before it goes to Instantly.</p>
       <div class="toolbar">
-        <select id="upLane"><option value="podcast">Podcast guests campaign</option><option value="hiring">Hiring campaign</option></select>
+        <select id="upLane"><option value="podcast">Podcast guests and speakers campaign</option><option value="hiring">Hiring campaign</option></select>
         <input type="file" id="upFile" accept=".csv">
         <button class="btn" id="upBtn">Check the file</button>
       </div>
@@ -280,9 +280,9 @@ textarea{min-height:96px;resize:vertical}
     </div>
     <div class="card">
       <h2>Who this client wants on the show</h2>
-      <p class="sub">Lists take one item per line. Everything here drives the next run.</p>
+      <p class="sub">Lists take one item per line. The searches start wide on purpose: the ICP score out of 10 decides who is kept, so nobody is cut before they have been scored.</p>
       <div class="targets">
-        <div><label class="f">Podcast guests each run</label><select id="s_target_podcast"></select></div>
+        <div><label class="f">Podcast guests and speakers each run</label><select id="s_target_podcast"></select></div>
         <div><label class="f">Hiring companies each run</label><select id="s_target_hiring"></select></div>
         <div><label class="f">Lowest ICP score to keep</label><select id="s_min_score"><option value="7">7 out of 10</option><option value="8">8 out of 10</option><option value="9">9 out of 10</option></select></div>
         <p class="mut">Defaults for the lane cards and the daily run. Only new leads count. If a run comes up short, the log says what to widen.</p>
@@ -292,6 +292,7 @@ textarea{min-height:96px;resize:vertical}
       <div class="grid2">
         <div>
           <label class="f">Podcast topics to search <small>show topics their buyers would guest on</small></label><textarea placeholder="b2b sales leadership&#10;saas founder&#10;cybersecurity leadership" id="s_podcast_topics"></textarea>
+          <label class="f">Event topics to search <small>leave empty to use the podcast topics</small></label><textarea placeholder="revenue leadership summit&#10;saas conference&#10;cybersecurity conference" id="s_event_topics"></textarea>
           <label class="f">Job titles to keep <small>guests whose title has none of these are dropped</small></label><textarea placeholder="ceo&#10;founder&#10;president&#10;cro" id="s_titles"></textarea>
           <label class="f">Industry words <small>used in the ICP score</small></label><textarea placeholder="software&#10;cybersecurity&#10;manufacturing" id="s_industries"></textarea>
         </div>
@@ -309,12 +310,16 @@ textarea{min-height:96px;resize:vertical}
       <div class="grid4">
         <div><label class="f">Shows a guest must appear on</label><input id="s_min_shows" type="number" min="1"></div>
         <div><label class="f">Look back (days)</label><input id="s_lookback_days" type="number" min="7"></div>
+        <div><label class="f">Events window (months either side of today)</label><input id="s_event_months" type="number" min="1" max="24"></div>
+        <div><label class="f">Event search spend cap per run ($) <small>it keeps searching until the number you asked for is found, or this is spent</small></label><input id="s_max_search_usd" type="number" min="1" step="5"><small class="mut" id="spendLine"></small></div>
         <div><label class="f">Most shows to read a run</label><input id="s_max_shows" type="number" min="10"></div>
         <div><label class="f">Max job ads per search</label><input id="s_max_jobs_per_search" type="number" min="10"></div>
         <div><label class="f">Smallest company (staff) <small>0 = any</small></label><input id="s_min_employees" type="number" min="0"></div>
         <div><label class="f">Largest company (staff) <small>0 = any</small></label><input id="s_max_employees" type="number" min="0"></div>
         <div><label class="f">Apify spend cap a run ($)</label><input id="s_max_usd" type="number" min="0" step="0.5"></div>
         <div><label class="f">Run every day</label><select id="s_auto_daily"><option value="0">No, only when I press run</option><option value="1">Yes, once a day</option></select></div>
+        <div><label class="f">Weekly goal: podcast guests and speakers <small>new people a week; each daily run finds a seventh and catches up if behind</small></label><input id="s_weekly_goal_podcast" type="number" min="0" step="50"></div>
+        <div><label class="f">Weekly goal: hiring companies <small>0 means use the amount above each day</small></label><input id="s_weekly_goal_hiring" type="number" min="0" step="50"></div>
       </div>
     </div>
     <div class="card">
@@ -323,7 +328,7 @@ textarea{min-height:96px;resize:vertical}
       <div class="grid2">
         <div><label class="f">API key <small id="keyHint"></small></label><input id="s_key" type="password" placeholder="Paste to set or replace"></div>
         <div></div>
-        <div><label class="f">Podcast guests campaign ID</label><input id="s_podcast_campaign"></div>
+        <div><label class="f">Podcast guests and speakers campaign ID</label><input id="s_podcast_campaign"></div>
         <div><label class="f">Hiring campaign ID</label><input id="s_hiring_campaign"></div>
       </div>
     </div>
@@ -412,7 +417,7 @@ $("#logoutBtn").onclick = async () => { await api("/api/logout", {method: "POST"
 // ---------------------------------------------------------------- state and header
 async function loadState(keep) {
   const st = await api("/api/state");
-  S.clients = st.clients; S.sources = st.sources; S.storage = st.storage; S.alerts = st.alerts || []; S.alertsEmail = st.alerts_email;
+  S.clients = st.clients; S.sources = st.sources; S.storage = st.storage; S.alerts = st.alerts || []; S.alertsEmail = st.alerts_email; S.spend = st.search_spend;
   if (!keep || !client()) {
     const saved = localGet("gf_client");
     S.cid = (S.clients.find(c => c.id === saved) || S.clients[0] || {}).id || null;
@@ -445,7 +450,7 @@ function renderTop() {
     $(`[data-stats="${lane}"]`).innerHTML = [["New", n.new || 0], ["Ready to send", n.ready || 0], ["Sent", n.contacted || 0]]
       .map(([l, v]) => `<div class="stat"><b>${v.toLocaleString()}</b><span>${l}</span></div>`).join("");
     const list = lane === "podcast"
-      ? [["Apple Podcasts", src.apple], ["Feed guest tags", true], ["Podcast Index", src.podcastindex], ["YouTube", src.youtube], ["AI guest reading", src.ai]]
+      ? [["Apple Podcasts", src.apple], ["Feed guest tags", true], ["Podcast Index", src.podcastindex], ["YouTube", src.youtube], ["AI guest reading", src.ai], ["Event speakers (AI web search)", src.ai]]
       : [["LinkedIn jobs", src.apify], ["Adzuna", src.adzuna], ["Reed (UK)", src.reed], [`Careers pages (${(c.icp.watch_companies || []).length})`, (c.icp.watch_companies || []).length > 0]];
     $(`[data-srcs="${lane}"]`).innerHTML = list.map(([n2, on]) => `<span class="src ${on ? "on" : ""}" title="${on ? "On" : "Off: add its key in Render"}">${on ? "✓" : "○"} ${n2}</span>`).join("");
     if (S.amtFor !== c.id) { $(`[data-amt="${lane}"]`).value = String(c.icp[`target_${lane}`] || 100); }
@@ -496,7 +501,7 @@ $$("[data-run]").forEach(b => b.onclick = async () => {
   selectLane(lane);
   try {
     await api(`/api/clients/${S.cid}/run`, {method: "POST", json: {lanes: [lane], amounts: {[lane]: +$(`[data-amt="${lane}"]`).value}}});
-    startPoll("Finding " + (lane === "podcast" ? "podcast guests" : "hiring companies"));
+    startPoll("Finding " + ({podcast: "podcast guests and speakers", hiring: "hiring companies"})[lane]);
   } catch (e) { toast(e.message); }
 });
 function startPoll(first) { setRunning(true); $("#log").style.display = "block"; $("#log").textContent = first; pollRun(); }
@@ -533,7 +538,7 @@ function band(sc) { return sc >= 9 ? "s9" : sc >= 8 ? "s8" : sc >= 7 ? "s7" : "s
 const STATUS = {new: "New", ready: "Ready to send", no_email: "No email found", contacted: "Sent", exported: "Exported", skipped: "Skipped"};
 
 function renderLeads() {
-  const isP = S.lane === "podcast", rows = S.leads;
+  const isP = S.lane !== "hiring", rows = S.leads;
   $("#selAll").checked = rows.length && rows.every(l => S.sel.has(l.key));
   const n = S.sel.size;
   $("#findBtn").textContent = n ? `Find emails (${n})` : "Find emails";
@@ -542,7 +547,7 @@ function renderLeads() {
   $("#sendBtn").title = n ? "Send the selected leads" : "Send every lead that is ready";
   $("#exportBtn").textContent = n ? `Export (${n})` : "Export CSV";
   if (!rows.length) {
-    $("#leads").innerHTML = `<div class="empty">${S.status === "new" ? `Nothing new yet. Pick a number on the ${isP ? "Podcast guests" : "Hiring companies"} card and press Find.` : "Nothing here."}</div>`;
+    $("#leads").innerHTML = `<div class="empty">${S.status === "new" ? `Nothing new yet. Pick a number on the ${({podcast: "Podcast guests and speakers", hiring: "Hiring companies"})[S.lane]} card and press Find.` : "Nothing here."}</div>`;
     return;
   }
   $("#leads").innerHTML = rows.map(l => {
@@ -554,8 +559,9 @@ function renderLeads() {
     const facts = [site ? `<a href="https://${esc(site)}" target="_blank" rel="noopener">${esc(site)}</a>` : `<span>No website found</span>`,
       l.employees ? `<span>${esc(l.employees)} staff</span>` : "", l.industry ? `<span>${esc(l.industry)}</span>` : "", l.hq ? `<span>${esc(l.hq)}</span>` : ""].filter(Boolean).join("");
     const ev = (l.evidence || [])[0];
+    const why1 = [l.shows ? `guest on ${l.shows} ${l.shows === 1 ? "show" : "shows"}` : "", l.events ? `speaking at ${l.events} ${l.events === 1 ? "event" : "events"}` : ""].filter(Boolean).join(" and ");
     const because = isP
-      ? `Found because: guest on ${l.shows} shows${ev ? `, latest <a href="${esc(ev.url)}" target="_blank" rel="noopener">${esc(ev.label.split(":")[0])}</a>` : ""}`
+      ? `Found because: ${why1}${ev ? `, latest <a href="${esc(ev.url)}" target="_blank" rel="noopener">${esc(ev.label.split(": ")[0])}</a>` : ""}`
       : `Found because: hiring ${esc(l.hiring_for)}${ev ? ` (<a href="${esc(ev.url)}" target="_blank" rel="noopener">job ad</a>)` : ""}${l.open_roles > 1 ? `, ${l.open_roles} roles open` : ""}`;
     const people = (l.contacts || []).map(p => `<span class="person">${esc(p.name || p.category)}${p.title ? ", " + esc(p.title) : ""} · ${esc(p.email)}${p.provider ? ` <i class="via">via ${esc(p.provider)}</i>` : ""}</span>`).join("");
     const why = (l.score_reasons || []).map(r => `<li><b>${r.points.toFixed(1)}</b>/${r.max.toFixed(1)} ${esc(r.label)}: <span class="mut">${esc(r.note)}</span></li>`).join("");
@@ -635,7 +641,7 @@ async function push(id, btn) {
 async function loadBatches() {
   const r = await api(`/api/clients/${S.cid}/batches`);
   $("#batchList").innerHTML = r.batches.length ? `<table><thead><tr><th>File</th><th>Lane</th><th>Uploaded</th><th>Ready</th><th>Instantly</th></tr></thead><tbody>` +
-    r.batches.map(b => `<tr><td>${esc(b.file)}</td><td>${b.lane === "podcast" ? "Podcast guests" : "Hiring"}</td><td>${new Date(b.created).toLocaleString()}</td><td>${b.ready}</td>
+    r.batches.map(b => `<tr><td>${esc(b.file)}</td><td>${({podcast: "Podcast guests and speakers", speakers: "Speakers", hiring: "Hiring"})[b.lane] || esc(b.lane)}</td><td>${new Date(b.created).toLocaleString()}</td><td>${b.ready}</td>
       <td>${b.pushed ? `<span class="pill ok">${b.pushed.sent} sent</span>` : `<button class="btn small" data-push="${b.id}">Send</button>`}</td></tr>`).join("") + "</tbody></table>"
     : `<div class="empty">No uploads yet.</div>`;
   $$("[data-push]").forEach(b => b.onclick = () => push(b.dataset.push, b));
@@ -666,14 +672,15 @@ $("#syncBtn").onclick = async () => {
 };
 
 // ---------------------------------------------------------------- settings
-const LISTS = ["podcast_topics", "titles", "industries", "hiring_roles", "watch_companies", "exclude", "exclude_hiring", "countries", "host_names"];
-const NUMS = ["target_podcast", "target_hiring", "min_score", "min_shows", "lookback_days", "max_shows", "max_jobs_per_search", "min_employees", "max_employees", "max_usd"];
+const LISTS = ["podcast_topics", "titles", "industries", "hiring_roles", "watch_companies", "event_topics", "exclude", "exclude_hiring", "countries", "host_names"];
+const NUMS = ["max_search_usd", "weekly_goal_podcast", "weekly_goal_hiring", "target_podcast", "target_hiring", "event_months", "min_score", "min_shows", "lookback_days", "max_shows", "max_jobs_per_search", "min_employees", "max_employees", "max_usd"];
 function fillSettings() {
   const c = client(); if (!c) return;
   $("#s_name").value = c.name; $("#s_summary").value = c.icp.summary || "";
   LISTS.forEach(f => $("#s_" + f).value = (c.icp[f] || []).join("\n"));
-  NUMS.forEach(f => $("#s_" + f).value = String(c.icp[f] ?? (f.startsWith("target_") ? 100 : f === "min_score" ? 7 : "")));
+  NUMS.forEach(f => $("#s_" + f).value = String(c.icp[f] ?? (f.startsWith("target_") ? 100 : f === "min_score" ? 7 : f === "event_months" ? 6 : f === "max_search_usd" ? 20 : f.startsWith("weekly_goal_") ? 500 : "")));
   $("#s_auto_daily").value = c.icp.auto_daily ? "1" : "0";
+  if (S.spend) $("#spendLine").textContent = `This month, all clients: about $${S.spend.spent.toFixed(2)} of the $${S.spend.cap} budget`;
   $("#s_key").value = ""; $("#keyHint").textContent = c.instantly.key_hint ? `set (${c.instantly.key_hint})` : "not set";
   $("#s_podcast_campaign").value = c.instantly.podcast_campaign; $("#s_hiring_campaign").value = c.instantly.hiring_campaign;
   syncSegs();

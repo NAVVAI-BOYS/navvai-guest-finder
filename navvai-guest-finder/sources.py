@@ -3,6 +3,7 @@
 Standard library only. FIXTURE_DIR (tests only) swaps every call for a recorded response.
 """
 import base64
+import html
 import hashlib
 import json
 import os
@@ -77,13 +78,34 @@ def search_shows(term, country="us", limit=40):
     return shows
 
 
+def search_episodes(term, country="us", limit=200):
+    """Apple's episode search: episodes whose title or notes match the topic, across every show. Free, no key."""
+    q = urllib.parse.urlencode({"media": "podcast", "entity": "podcastEpisode", "term": term, "country": country,
+                                "limit": limit})
+    data = fetch_json(f"https://itunes.apple.com/search?{q}")
+    eps = []
+    for r in data.get("results", []):
+        if r.get("kind") not in (None, "podcast-episode") and r.get("wrapperType") not in (None, "podcastEpisode"):
+            continue
+        title = r.get("trackName", "")
+        if not title:
+            continue
+        desc = r.get("description") or r.get("shortDescription") or ""
+        eps.append({"title": title, "desc": clean_html(desc)[:700], "date": (r.get("releaseDate") or "")[:10],
+                    "link": r.get("trackViewUrl") or r.get("episodeUrl", ""),
+                    "links": re.findall(r"https?://[^\s\"'<>)]+", desc)[:25], "tagged_guests": [],
+                    "show": {"id": str(r.get("collectionId", "")), "name": r.get("collectionName", ""),
+                             "feed": r.get("feedUrl", ""), "url": r.get("collectionViewUrl", ""), "genre": ""}})
+    return eps
+
+
 _TAG = re.compile(r"<[^>]+>")
 
 
 def clean_html(s):
     s = _TAG.sub(" ", s or "")
-    for a, b in [("&amp;", "&"), ("&nbsp;", " "), ("&#39;", "'"), ("&quot;", '"'), ("&rsquo;", "'"), ("&lt;", "<"), ("&gt;", ">")]:
-        s = s.replace(a, b)
+    s = html.unescape(html.unescape(s))  # some feeds encode twice
+    s = s.replace("\u2019", "'").replace("\u2018", "'").replace("\u201c", '"').replace("\u201d", '"').replace("\xa0", " ")
     return " ".join(s.split())
 
 
@@ -501,3 +523,54 @@ NOTES FROM THE TEAM:
         except (TypeError, ValueError):
             out[k] = 0
     return out
+
+
+def claude_find_speakers(topic, countries, months=6, max_searches=5, angle="conferences, summits, chapter events, webinars and panels", skip_events=None):
+    """Claude searches the web for events on a topic and lists their named speakers with the page that names them.
+    Returns a list of {name, title, company, website, event, date, url}. Every row is checked against its page later."""
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        return None
+    model = os.environ.get("ANTHROPIC_SEARCH_MODEL", os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5"))
+    where = ", ".join(COUNTRY_NAMES.get(c, c) for c in countries) or "anywhere"
+    skip = ""
+    if skip_events:
+        skip = "\nAlready covered, so find different events: " + "; ".join(sorted(skip_events)[:60]) + "\n"
+    prompt = f"""Search the web for {angle} about "{topic}" in {where},
+held in the last {months} months or coming up in the next {months} months, whose pages list named speakers.
+From the pages you actually read, list the speakers. Only include a person if their name appears on the page you give.
+Never guess a name, title, company or link.
+Return only a JSON array of objects with these keys:
+"name", "title", "company", "website" (the speaker's company website if the page shows it, else ""),
+"event" (event name), "date" (YYYY-MM-DD or ""), "url" (the page that names the speaker).
+Up to 60 speakers. Leave out organisers and sponsors who are not speaking.{skip}"""
+    data = fetch_json("https://api.anthropic.com/v1/messages",
+                      data={"model": model, "max_tokens": 6000,
+                            "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": int(max_searches)}],
+                            "messages": [{"role": "user", "content": prompt}]},
+                      headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=240)
+    text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+    m = re.search(r"\[\s*\{.*\}\s*\]", text, re.S)
+    if not m:
+        return []
+    try:
+        rows = json.loads(m.group(0))
+    except ValueError:
+        return []
+    out = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        name, url = str(r.get("name", "")).strip(), str(r.get("url", "")).strip()
+        if name and url.startswith("http"):
+            out.append({"name": name, "title": str(r.get("title", "")).strip(), "company": str(r.get("company", "")).strip(),
+                        "website": str(r.get("website", "")).strip(), "event": str(r.get("event", "")).strip(),
+                        "date": str(r.get("date", "")).strip()[:10], "url": url})
+    return out
+
+
+def page_text(url):
+    """Plain text of any web page, for checking a speaker's name is really on it."""
+    raw = fetch(url, timeout=15).decode("utf-8", "replace")
+    raw = re.sub(r"(?is)<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", raw)
+    return clean_html(raw)

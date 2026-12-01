@@ -27,15 +27,18 @@ ADMIN_KEY = os.environ.get("ADMIN_KEY", "")
 FREE_MAIL = {"gmail.com", "googlemail.com", "yahoo.com", "hotmail.com", "outlook.com", "icloud.com", "aol.com", "live.com", "me.com", "proton.me", "protonmail.com"}
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[a-z]{2,}$", re.I)
 RUNS = {}  # client_id -> {"running": bool, "log": [...], "started": str}
+LANES = ("podcast", "hiring")  # the podcast lane holds podcast guests and event speakers
+PERSON_LANES = ("podcast", "speakers")  # one named person per lead; hiring leads are companies
 
 # ------------------------------------------------------------------ seed clients
 
 BLANK_ICP = {
     "summary": "", "countries": ["us"], "industries": [], "titles": [], "podcast_topics": [], "hiring_roles": [],
     "exclude": [], "exclude_hiring": ["recruitment", "recruiting", "staffing", "talent solutions", "headhunter"],
-    "min_shows": 2, "lookback_days": 180, "max_shows": 150, "min_employees": 0, "max_employees": 0,
-    "max_jobs_per_search": 100, "max_usd": 2, "host_names": [], "auto_daily": False, "watch_companies": [],
-    "target_podcast": 100, "target_hiring": 100, "min_score": 7,
+    "min_shows": 1, "lookback_days": 365, "max_shows": 300, "min_employees": 0, "max_employees": 0,
+    "max_jobs_per_search": 100, "max_usd": 2, "host_names": [], "auto_daily": False, "weekly_goal_podcast": 500, "weekly_goal_hiring": 500, "max_search_usd": 20, "watch_companies": [],
+    "target_podcast": 100, "target_hiring": 100, "min_score": 7, "event_topics": [],
+    "event_months": 6,
 }
 
 SEEDS = [
@@ -126,9 +129,25 @@ SEEDS = [
 ]
 
 
+def loosen_existing():
+    """Once: move saved clients onto the loose settings, so the score does the filtering, not the settings."""
+    data = load()
+    if data.get("loose_v") == 1:
+        return
+    for c in data["clients"].values():
+        i = c["icp"]
+        if int(i.get("min_shows") or 1) > 1:
+            i["min_shows"] = 1
+        i["lookback_days"] = max(int(i.get("lookback_days") or 0), 365)
+        i["max_shows"] = max(int(i.get("max_shows") or 0), 300)
+    data["loose_v"] = 1
+    save()
+
+
 def seed():
     data = load()
     if data["clients"]:
+        loosen_existing()
         return
     for s in SEEDS:
         cid = new_id()
@@ -140,6 +159,7 @@ def seed():
         data["leads"][cid] = {}
         data["contacted"][cid] = []
         data["runs"][cid] = []
+    data["loose_v"] = 1
     save()
 
 
@@ -219,7 +239,7 @@ def contacted_index(cid):
 
 
 def is_contacted(lead, idx):
-    if lead["lane"] == "podcast":
+    if lead["lane"] in PERSON_LANES:
         return norm(lead["name"]) in idx["name"]
     return (norm_company(lead["company"]) in idx["company"]) or (bool(lead.get("domain")) and lead["domain"] in idx["domain"])
 
@@ -270,7 +290,9 @@ def state():
                             "prospeo": bool(os.environ.get("PROSPEO_API_KEY")),
                             "apple": True},
                    alerts=[a for a in data.get("alerts", []) if not a.get("cleared")],
-                   alerts_email=bool(os.environ.get("RESEND_API_KEY") and os.environ.get("ALERT_EMAIL")))
+                   alerts_email=bool(os.environ.get("RESEND_API_KEY") and os.environ.get("ALERT_EMAIL")),
+                   search_spend={"spent": load().get("spend", {}).get(time.strftime("%Y-%m"), 0),
+                                 "cap": float(os.environ.get("MONTHLY_SEARCH_BUDGET_USD", "150"))})
 
 
 @app.post("/api/alerts/<aid>/clear")
@@ -311,9 +333,9 @@ def create_client():
 
 
 LIST_FIELDS = ["countries", "industries", "titles", "podcast_topics", "hiring_roles", "exclude", "exclude_hiring", "host_names",
-               "watch_companies"]
+               "watch_companies", "event_topics"]
 NUM_FIELDS = ["min_shows", "lookback_days", "max_shows", "min_employees", "max_employees", "max_jobs_per_search", "max_usd",
-              "target_podcast", "target_hiring", "min_score"]
+              "target_podcast", "target_hiring", "min_score", "event_months", "max_search_usd", "weekly_goal_podcast", "weekly_goal_hiring"]
 
 
 @app.put("/api/clients/<cid>")
@@ -410,17 +432,87 @@ def target_for(icp, lane):
         return 100
 
 
+class Wallet:
+    """Monthly AI search spend across every client. Stops all event searching once the month's budget is used."""
+    def __init__(self):
+        self.cap = float(os.environ.get("MONTHLY_SEARCH_BUDGET_USD", "150"))
+
+    def _month(self):
+        return load().setdefault("spend", {}).setdefault(time.strftime("%Y-%m"), 0.0)
+
+    def ok(self, cost):
+        if self._month() + cost <= self.cap:
+            return True
+        alerts.raise_alert("Search budget", f"this month's ${self.cap:g} event search budget is used up. "
+                           "Raise MONTHLY_SEARCH_BUDGET_USD in Render to keep searching")
+        return False
+
+    def add(self, cost):
+        data = load()
+        m = time.strftime("%Y-%m")
+        data.setdefault("spend", {})[m] = round(data["spend"].get(m, 0.0) + cost, 2)
+        save()
+
+
+def save_progress(cid, people, floor, want, run_id, is_new):
+    """Write the best new people found so far, so a restart mid run loses nothing."""
+    data = load()
+    leads = data["leads"].setdefault(cid, {})
+    good = sorted([p for p in people if is_new(p) and p.get("score", 0) >= floor], key=lambda p: p["score"], reverse=True)
+    for p in good[:want]:
+        if p["key"] in leads and leads[p["key"]].get("run_id") != run_id:
+            continue
+        leads[p["key"]] = {**p, "status": "new", "first_seen": leads.get(p["key"], {}).get("first_seen") or now(),
+                           "updated": now(), "notes": "", "run_id": run_id}
+    save()
+
+
+def find_until_target(cid, icp, people, log, run_id=None):
+    """Score the podcast guests, then keep searching events round after round until enough new people
+    score at or above the floor. Stops early only for a real reason, and says which."""
+    want = target_for(icp, "podcast")
+    floor = float(icp.get("min_score") or 7)
+    leads_now = load()["leads"].get(cid, {})
+    idx = contacted_index(cid)
+
+    def is_new(r):
+        return r["key"] not in leads_now and not is_contacted(r, idx)
+
+    def score_and_count():
+        todo = [p for p in people if is_new(p) and "score" not in p]
+        enrich.enrich(todo, icp, log)
+        return sum(1 for p in people if is_new(p) and p.get("score", 0) >= floor)
+
+    good = score_and_count()
+    log(f"Podcast guests: {good} new people at {floor:g}+ of the {want} wanted. Now searching events for the rest")
+    search = lanes.SpeakerSearch(icp, log, icp.get("host_names"), Wallet())
+    if run_id:
+        save_progress(cid, people, floor, want, run_id, is_new)
+    while good < want:
+        batch = search.next_round()
+        if batch is None:
+            log(f"Stopped searching at {good} of {want}: {search.stopped}")
+            break
+        lanes.merge_people(people, batch)
+        good = score_and_count()
+        if run_id:
+            save_progress(cid, people, floor, want, run_id, is_new)
+        log(f"{good} of {want} new people at {floor:g}+ so far (saved)")
+    return people
+
+
 def do_run(cid, which, amount=None):
-    """amount: one number for both lanes, or {"podcast": n, "hiring": n}"""
+    """amount: one number for every lane, or {"podcast": n, "hiring": n}"""
     RUNS[cid] = {"running": True, "log": [], "started": now()}
+    run_id = new_id()
     log_lines = RUNS[cid]["log"]
 
     def log(msg):
         log_lines.append(f"{time.strftime('%H:%M:%S')} {msg}")
         print(f"RUN {cid} {msg}", flush=True)
 
-    found = {"podcast": 0, "hiring": 0}
-    new_count = {"podcast": 0, "hiring": 0}
+    found = {lane: 0 for lane in LANES}
+    new_count = {lane: 0 for lane in LANES}
     try:
         c = client_or_404(cid)
         icp = dict(c["icp"])
@@ -428,49 +520,60 @@ def do_run(cid, which, amount=None):
             for lane, n in amount.items():
                 icp[f"target_{lane}"] = n
         elif amount:
-            icp["target_podcast"] = icp["target_hiring"] = amount
+            for lane in LANES:
+                icp[f"target_{lane}"] = amount
         results = []
         if "podcast" in which:
             log("Podcast guests: searching shows")
-            results += lanes.run_podcast(icp, log, icp.get("host_names"))
+            people = lanes.run_podcast(icp, log, icp.get("host_names"))
+            results += find_until_target(cid, icp, people, log, run_id)
         if "hiring" in which:
             log("Hiring: pulling job ads")
             results += lanes.run_hiring(icp, log)
         data = load()
         leads = data["leads"].setdefault(cid, {})
         idx = contacted_index(cid)
-        target = {lane: target_for(icp, lane) for lane in ("podcast", "hiring")}
-        held_back = {"podcast": 0, "hiring": 0}
+        target = {lane: target_for(icp, lane) for lane in LANES}
+        held_back = {lane: 0 for lane in LANES}
         # score: fresh candidates (up to 3x the target) get their website read and an ICP score,
         # then each lane is ordered best score first so the target keeps the strongest fits
         ordered = []
-        for lane in ("podcast", "hiring"):
+        for lane in LANES:
             lane_rows = [r for r in results if r["lane"] == lane]
             if not lane_rows:
                 continue
-            fresh = [r for r in lane_rows if r["key"] not in leads and not is_contacted(r, idx)][: target[lane] * 4]
-            rest = [r for r in lane_rows if r not in fresh]
+            mine = lambda r: leads.get(r["key"], {}).get("run_id") == run_id  # saved earlier in this same run
+            all_fresh = [r for r in lane_rows if (r["key"] not in leads or mine(r)) and not is_contacted(r, idx)]
+            all_fresh.sort(key=lambda r: r.get("score", -1), reverse=True)  # already scored, best first
+            fresh = all_fresh[: target[lane] * 4]
+            beyond = all_fresh[target[lane] * 4:]  # not scored this run; they come back on the next one
+            held_back[lane] += len(beyond)
+            rest = [r for r in lane_rows if (r["key"] in leads and not mine(r)) or is_contacted(r, idx)]
             for r in rest:
                 old = leads.get(r["key"]) or {}
                 for k in ("score", "band", "score_reasons", "what_they_do", "website", "domain"):
                     if old.get(k) and not r.get(k):
                         r[k] = old[k]
-            needs = fresh + [r for r in rest if "score" not in r]
+            needs = [r for r in fresh if "score" not in r] + [r for r in rest if "score" not in r]
             enrich.enrich(needs, icp, log)
             floor = float(icp.get("min_score") or 7)
             below = [r for r in fresh if r.get("score", 0) < floor]
             if below:
                 n_b = len(below)
-                noun = ("guest" if n_b == 1 else "guests") if lane == "podcast" else ("company" if n_b == 1 else "companies")
+                noun = {"podcast": ("person", "people"),
+                        "hiring": ("company", "companies")}[lane][0 if n_b == 1 else 1]
                 log(f"{n_b} {noun} scored under {floor:g} out of 10 and {'was' if n_b == 1 else 'were'} left out")
             fresh = sorted([r for r in fresh if r.get("score", 0) >= floor], key=lambda r: r["score"], reverse=True)
-            results = [r for r in results if r not in below]
             ordered += rest + fresh
         for r in ordered:
             found[r["lane"]] += 1
             old = leads.get(r["key"])
+            if old and old.get("run_id") == run_id:
+                old = None  # saved as progress during this run, still counts as new
             if not old and not is_contacted(r, idx) and new_count[r["lane"]] >= target[r["lane"]]:
                 held_back[r["lane"]] += 1
+                if leads.get(r["key"], {}).get("run_id") == run_id:
+                    del leads[r["key"]]
                 continue
             if old:
                 status = old["status"]
@@ -484,12 +587,15 @@ def do_run(cid, which, amount=None):
             r["status"] = status
             r["updated"] = now()
             leads[r["key"]] = r
+        kept = {r["key"] for r in ordered if leads.get(r["key"]) is r}
+        for k in [k for k, l in leads.items() if l.get("run_id") == run_id and k not in kept]:
+            del leads[k]  # progress saves that the final pick replaced with better people
         c["last_run"] = now()
         data["runs"].setdefault(cid, []).insert(0, {"date": now(), "lanes": which, "found": found, "new": new_count,
                                                     "log": log_lines[-40:]})
         data["runs"][cid] = data["runs"][cid][:30]
         save()
-        for lane, label, more in (("podcast", "podcast guests", "add podcast topics, add countries or look back further"),
+        for lane, label, more in (("podcast", "podcast guests and speakers", "add podcast or event topics, add countries or look back further"),
                                   ("hiring", "hiring companies", "add hiring roles or countries")):
             if lane not in which:
                 continue
@@ -500,7 +606,8 @@ def do_run(cid, which, amount=None):
                     + (f" ({held_back[lane]} more held back for the next run)" if held_back[lane] else ""))
         for run_rec in data["runs"][cid][:1]:
             run_rec["target"] = target
-        log(f"Done. New: {new_count['podcast']} podcast guests, {new_count['hiring']} hiring companies")
+        names = {"podcast": "podcast guests and speakers", "hiring": "hiring companies"}
+        log("Done. New: " + ", ".join(f"{new_count[l]} {names[l]}" for l in LANES if l in which))
     except Exception as e:  # noqa: BLE001
         log(f"Run stopped: {e}")
     finally:
@@ -510,8 +617,8 @@ def do_run(cid, which, amount=None):
 @app.post("/api/clients/<cid>/run")
 def run(cid):
     client_or_404(cid)
-    which = (request.get_json(silent=True) or {}).get("lanes") or ["podcast", "hiring"]
-    which = [w for w in which if w in ("podcast", "hiring")]
+    which = (request.get_json(silent=True) or {}).get("lanes") or list(LANES)
+    which = [w for w in which if w in LANES]
     body = request.get_json(silent=True) or {}
     amount = body.get("amounts") or body.get("amount")
     if amount is not None:
@@ -522,7 +629,7 @@ def run(cid):
             vals = [0]
         if any(v not in AMOUNTS for v in vals):
             return jsonify(error="Pick 20, 50, 100, 250, 500 or 1000"), 400
-        amount = {k: int(v) for k, v in amount.items() if k in ("podcast", "hiring")} if isinstance(amount, dict) else int(amount)
+        amount = {k: int(v) for k, v in amount.items() if k in LANES} if isinstance(amount, dict) else int(amount)
     if RUNS.get(cid, {}).get("running"):
         return jsonify(error="A run is already going for this client"), 409
     t = threading.Thread(target=do_run, args=(cid, which, amount), daemon=True)
@@ -537,6 +644,30 @@ def run_status(cid):
     return jsonify(running=r["running"], log=r["log"][-60:], history=load()["runs"].get(cid, [])[:10])
 
 
+def new_last_7_days(cid):
+    """New leads first seen in the last 7 days, per lane."""
+    cut = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 7 * 86400))
+    out = {lane: 0 for lane in LANES}
+    for l in load()["leads"].get(cid, {}).values():
+        if l.get("lane") in out and (l.get("first_seen") or "") >= cut:
+            out[l["lane"]] += 1
+    return out
+
+
+def daily_amounts(c):
+    """Each day's amount: a seventh of the weekly goal, plus catch up if the last 7 days fell short."""
+    got = new_last_7_days(c["id"])
+    out = {}
+    for lane in LANES:
+        goal = int(c["icp"].get(f"weekly_goal_{lane}") or 0)
+        if goal <= 0:
+            out[lane] = target_for(c["icp"], lane)
+            continue
+        daily_max = int(os.environ.get("DAILY_MAX", "150"))
+        out[lane] = min(daily_max, max(-(-goal // 7), min(goal, goal - got[lane])))
+    return out
+
+
 def daily_loop():
     while True:
         time.sleep(int(os.environ.get("AUTO_CHECK_SECONDS", "1800")))
@@ -546,7 +677,7 @@ def daily_loop():
                     continue
                 last = c.get("last_run") or ""
                 if not last or time.time() - calendar.timegm(time.strptime(last, "%Y-%m-%dT%H:%M:%SZ")) > 86400:
-                    do_run(c["id"], ["podcast", "hiring"])
+                    do_run(c["id"], list(LANES), daily_amounts(c))
         except Exception as e:  # noqa: BLE001
             print(f"AUTO loop error: {e}", flush=True)
 
@@ -612,7 +743,7 @@ def export(cid):
         [l for l in leads.values() if l["lane"] == lane and l["status"] == "new"]
     rows = []
     for l in picked:
-        if lane == "podcast":
+        if lane in PERSON_LANES:
             first, last = split_name(l["name"])
             rows.append({"full_name": l["name"], "first_name": first, "last_name": last, "company_name": l["company"],
                          "domain": l.get("domain", ""), "title": l["title"], "icp_score": l.get("score", ""),
@@ -629,7 +760,7 @@ def export(cid):
     save()
     header = (["full_name", "first_name", "last_name", "company_name", "domain", "title", "icp_score", "fit", "what_they_do",
                "shows", "proof", "lead_key"]
-              if lane == "podcast" else ["company_name", "domain", "decision_maker_category", "icp_score", "fit", "what_they_do",
+              if lane in PERSON_LANES else ["company_name", "domain", "decision_maker_category", "icp_score", "fit", "what_they_do",
                                          "hiring_for", "proof", "lead_key"])
     safe = re.sub(r"[^A-Za-z0-9]+", "_", c["name"]).strip("_")
     return csv_response(rows, header, f"{safe}_{'Podcast_Guests' if lane == 'podcast' else 'Hiring'}_{time.strftime('%Y-%m-%d')}.csv")
@@ -764,9 +895,9 @@ def do_find_emails(cid, lane, keys):
 
     try:
         rows = _pick(cid, lane, keys, ("new", "exported"))
-        use_prospeo = lane == "podcast" and bool(os.environ.get("PROSPEO_API_KEY"))
+        use_prospeo = lane in PERSON_LANES and bool(os.environ.get("PROSPEO_API_KEY"))
         has_amf = bool(os.environ.get("ANYMAILFINDER_API_KEY"))
-        log(f"Finding emails for {len(rows)} {'guests' if lane == 'podcast' else 'companies'} with "
+        log(f"Finding emails for {len(rows)} {dict(podcast='guests', speakers='speakers', hiring='companies')[lane]} with "
             + ("Prospeo first, then Anymailfinder for any it misses" if use_prospeo and has_amf else
                "Prospeo" if use_prospeo else "Anymailfinder"))
         idx = contacted_index(cid)
@@ -784,7 +915,7 @@ def do_find_emails(cid, lane, keys):
 
         def one(l):
             found = []
-            if lane == "podcast":
+            if lane in PERSON_LANES:
                 r = None
                 if use_prospeo and not stop["prospeo"]:
                     try:
@@ -859,7 +990,7 @@ def find_emails(cid):
     lane = body.get("lane", "podcast")
     if RUNS.get(cid, {}).get("running"):
         return jsonify(error="Something is already running for this client"), 409
-    if not os.environ.get("ANYMAILFINDER_API_KEY") and not (lane == "podcast" and os.environ.get("PROSPEO_API_KEY")):
+    if not os.environ.get("ANYMAILFINDER_API_KEY") and not (lane in PERSON_LANES and os.environ.get("PROSPEO_API_KEY")):
         return jsonify(error="Add ANYMAILFINDER_API_KEY in Render to find emails here"), 400
     threading.Thread(target=do_find_emails, args=(cid, lane, body.get("keys") or []), daemon=True).start()
     return jsonify(started=True)
@@ -952,7 +1083,7 @@ def sync_instantly(cid):
     if not key:
         return jsonify(error="Add this client's Instantly API key first"), 400
     total, errors = 0, []
-    for lane in ("podcast", "hiring"):
+    for lane in LANES:
         camp = c["instantly"].get(f"{lane}_campaign")
         if not camp:
             continue

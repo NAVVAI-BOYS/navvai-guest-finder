@@ -103,3 +103,25 @@ This was tested end to end against recorded sample responses, not the live servi
 - The Hiring lane log shows LinkedIn jobs pulled. If Apify returns an error about input fields, the scraper may have changed its inputs. The log will say so.
 - Send one small upload to a test Instantly campaign before a full file.
 - Guest names look right. If many are missed, switch on `ANTHROPIC_API_KEY`.
+
+
+## Podcast guests and speakers (one lane)
+
+* One run finds podcast guests and event speakers together. Someone found in both is one lead with both reasons, and scores higher
+* Event speakers: Claude searches the web for events on each event topic (or the podcast topics), across up to 8 event types (conferences, chapter events, webinars, trade shows, panels and more), 6 months back to 6 months ahead
+* Every speaker name is checked on the event page that lists it. Names not on the page are dropped
+* It keeps searching events round after round (12 event types, then city by city) until the number asked for is found at 7+
+* It only stops early if the spend cap per run is reached (20 dollars by default, set in ICP and settings), the AI credit runs out, or 3 rounds in a row find almost no one new. The log says which
+
+## Weekly goals
+
+* Set "Run every day" to Yes, and set a weekly goal per lane (500 by default)
+* Each daily run finds a seventh of the goal, and more when the last 7 days fell short
+
+
+## Spend limits
+
+* Per run: the event search spend cap in ICP and settings (20 dollars by default)
+* Per month, all clients together: MONTHLY_SEARCH_BUDGET_USD in Render (150 by default). When it is used up, event searching stops for everyone and you get an alert
+* Per day: daily runs never ask for more than DAILY_MAX people per lane (150 by default), even when catching up on a weekly goal
+* Progress is saved after every search round, so a restart mid run keeps what was already found

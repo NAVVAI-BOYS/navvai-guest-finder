@@ -77,14 +77,15 @@ def _within(date, days):
 
 def run_podcast(icp, log, host_names=None):
     host_names = {norm(h) for h in (host_names or [])}
-    lookback = int(icp.get("lookback_days") or 180)
-    min_shows = int(icp.get("min_shows") or 2)
+    lookback = int(icp.get("lookback_days") or 365)
+    min_shows = int(icp.get("min_shows") or 1)
     want = int(icp.get("target_podcast") or 100)
-    per_term = max(40, min(200, want))  # Apple returns up to 200 shows a search
+    per_term = max(100, min(200, want * 2))  # Apple returns up to 200 shows a search
     countries = icp.get("countries") or ["us"]
     shows = {}
     pi_count = 0
     yt_eps = []
+    ep_hits = []
     for term in icp.get("podcast_topics") or []:
         for c in countries:
             try:
@@ -92,6 +93,10 @@ def run_podcast(icp, log, host_names=None):
                     shows.setdefault(s["id"], s)
             except sources.SourceError as e:
                 log(f"Apple search failed for '{term}' ({c}): {e}")
+            try:
+                ep_hits += sources.search_episodes(term, c, 200)
+            except sources.SourceError as e:
+                log(f"Apple episode search failed for '{term}' ({c}): {e}")
         try:
             got = sources.podcastindex_shows(term)
             if got is not None:
@@ -110,10 +115,11 @@ def run_podcast(icp, log, host_names=None):
             log(f"YouTube search failed for '{term}': {e}")
     log(f"Found {len(shows)} shows across {len(icp.get('podcast_topics') or [])} topics"
         + (f" ({pi_count} extra from Podcast Index)" if pi_count else "")
-        + (f", plus {len(yt_eps)} YouTube episodes" if yt_eps else ""))
+        + (f", plus {len(yt_eps)} YouTube episodes" if yt_eps else "")
+        + (f", plus {len(ep_hits)} matching episodes from Apple's episode search" if ep_hits else ""))
 
     episodes = []
-    max_shows = max(int(icp.get("max_shows") or 150), want * 2)
+    max_shows = max(int(icp.get("max_shows") or 300), want * 3)
     for s in list(shows.values())[:max_shows]:
         try:
             items = sources.read_feed(s["feed"])
@@ -124,6 +130,12 @@ def run_podcast(icp, log, host_names=None):
             if _within(it["date"], lookback):
                 episodes.append({**it, "show": s})
     episodes += [e for e in yt_eps if _within(e["date"], lookback)]
+    seen_eps = {(e["show"]["id"], norm(e["title"])) for e in episodes}
+    for e in ep_hits:
+        k = (e["show"]["id"], norm(e["title"]))
+        if k not in seen_eps and _within(e["date"], lookback):
+            seen_eps.add(k)
+            episodes.append(e)
     tagged = sum(1 for e in episodes if e.get("tagged_guests"))
     log(f"Read {len(episodes)} episodes from the last {lookback} days"
         + (f", {tagged} with the guest named in the feed's own guest tag" if tagged else ""))
@@ -138,6 +150,9 @@ def run_podcast(icp, log, host_names=None):
                 break
             used_ai = True
             parsed[start:start + len(chunk)] = got
+            done = min(start + 40, len(episodes))
+            if done < len(episodes) and (start // 40) % 3 == 2:
+                log(f"Reading guest names: {done} of {len(episodes)} episodes")
     except sources.SourceError as e:
         log(f"AI guest reading failed, using pattern matching instead: {e}")
         alerts.check("Anthropic", e)
@@ -183,9 +198,7 @@ def run_podcast(icp, log, host_names=None):
         blob = " ".join([title, company] + [a["episode"] + " " + a["text"] for a in p["appearances"]])
         if _hits(blob, excludes):
             continue
-        title_hit = _hits(title, titles) if title else []
-        if title and titles and not title_hit:
-            continue
+        title_hit = _hits(title, titles) if title else []  # a title outside the list costs points in the score, it does not drop them
         industry_hit = _hits(blob, icp.get("industries") or [])
         p["appearances"].sort(key=lambda a: a["date"] or "", reverse=True)
         leads.append({
@@ -206,7 +219,7 @@ def run_podcast(icp, log, host_names=None):
             },
         })
     leads.sort(key=lambda x: (x["shows"], x["last_seen"]), reverse=True)
-    log(f"{len(people)} named guests, {len(leads)} on {min_shows}+ shows and inside the ICP"
+    log(f"{len(people)} named guests, {len(leads)} on {min_shows}+ {'show' if min_shows == 1 else 'shows'} and passed on to be scored"
         + (" (guests read by AI)" if used_ai else " (guests read by pattern matching)"))
     return leads
 
@@ -298,10 +311,7 @@ def run_hiring(icp, log):
         if not _hits(j["title"], kws) and not any(norm(k) in norm(j["title"]) for k in kws):
             dropped["role not matched"] += 1
             continue
-        n = _employees(j["employees"])
-        if n is not None and ((min_emp and n < min_emp) or (max_emp and n > max_emp)):
-            dropped["size"] += 1
-            continue
+        # company size is judged in the score, not used to drop companies before they are seen
         key = norm_company(j["company"])
         c = companies.setdefault(key, {"company": j["company"], "domain": "", "linkedin": "", "employees": "",
                                        "industry": "", "jobs": []})
@@ -348,3 +358,172 @@ def run_hiring(icp, log):
         + ", ".join(f"{v} {k}" for k, v in dropped.items() if v) if any(dropped.values()) else
         f"{len(leads)} companies hiring for the roles you set")
     return leads
+
+
+# ------------------------------------------------------------ speakers and events lane
+
+ANGLES = ["industry conferences and summits", "association and chapter events, meetups and roundtables",
+          "webinars and virtual summits", "trade shows and expos with speaker lineups",
+          "panels and fireside chats", "investor, accelerator and university events with speakers",
+          "awards events and keynote lineups", "local business events and breakfast briefings",
+          "user conferences and customer events run by software companies", "leadership forums and executive dinners",
+          "podcast and media live events", "virtual roundtables and online masterclasses"]
+PLACES = {"us": ["", "New York", "California", "Texas", "Chicago", "Boston", "Florida", "Atlanta", "Seattle", "Denver",
+                 "Washington DC", "Philadelphia", "Arizona", "North Carolina", "Ohio", "Minnesota"],
+          "gb": ["", "London", "Manchester", "Birmingham", "Leeds", "Bristol", "Edinburgh", "Glasgow"],
+          "ca": ["", "Toronto", "Vancouver", "Montreal", "Calgary"]}
+COST_PER_SEARCH = 0.12  # rough dollars for one AI web search round on one topic
+
+
+class SpeakerSearch:
+    """Searches events in rounds until the caller has enough people. Each round tries a new event type
+    or a new city, and is told which events it already covered, so every round finds different people."""
+
+    def __init__(self, icp, log, host_names=None, wallet=None):
+        self.icp, self.log, self.wallet = icp, log, wallet  # wallet: shared monthly spend check across all clients
+        self.hosts = {norm(h) for h in (host_names or [])}
+        self.topics = icp.get("event_topics") or icp.get("podcast_topics") or []
+        self.countries = icp.get("countries") or ["us"]
+        self.months = int(icp.get("event_months") or 6)
+        self.budget = float(icp.get("max_search_usd") or 20)
+        self.spent, self.round, self.dry = 0.0, 0, 0
+        self.seen_events, self.seen_people = set(), set()
+        self.stopped = "" if self.topics else "no event or podcast topics set"
+        # every topic x event type x place, event types first so the broad searches run before the narrow ones
+        places = [p for c in self.countries for p in PLACES.get(c, [""])]
+        places = list(dict.fromkeys(places)) or [""]
+        self.jobs = [(t, a, pl) for pl in places for a in ANGLES for t in self.topics]
+
+    def next_round(self, size=8):
+        """One round of searches. Returns new or updated speaker leads, or None once the search has to stop."""
+        if self.stopped:
+            return None
+        if not self.jobs:
+            self.stopped = "every event type and city has been searched for these topics"
+            return None
+        if self.spent + COST_PER_SEARCH * size > self.budget:
+            self.stopped = f"the event search spend cap of ${self.budget:g} for this run was reached"
+            return None
+        if self.wallet and not self.wallet.ok(COST_PER_SEARCH * size):
+            self.stopped = f"the monthly search budget of ${self.wallet.cap:g} across all clients is used up"
+            return None
+        batch, self.jobs = self.jobs[:size], self.jobs[size:]
+        self.round += 1
+        where_default = ", ".join(sources.COUNTRY_NAMES.get(c, c) for c in self.countries)
+
+        def one(job):
+            t, a, pl = job
+            return t, sources.claude_find_speakers(t, [pl] if pl else self.countries, self.months, 5, a, set(self.seen_events))
+
+        from concurrent.futures import ThreadPoolExecutor
+        raw = []
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for f in [pool.submit(one, j) for j in batch]:
+                try:
+                    t, got = f.result()
+                except sources.SourceError as e:
+                    self.log(f"Event search failed: {str(e)[:140]}")
+                    if alerts.check("Anthropic", e):
+                        self.stopped = "the Anthropic account is out of credit"
+                    continue
+                if got is None:
+                    self.stopped = "ANTHROPIC_API_KEY is not set in Render"
+                    return None
+                raw += [{**r, "topic": t} for r in got]
+        self.spent += COST_PER_SEARCH * len(batch)
+        if self.wallet:
+            self.wallet.add(COST_PER_SEARCH * len(batch))
+        self.seen_events.update(r["event"] for r in raw if r.get("event"))
+        leads = self._check(raw)
+        new = [l for l in leads if l["key"] not in self.seen_people]
+        self.seen_people.update(l["key"] for l in leads)
+        self.dry = self.dry + 1 if len(new) < 3 else 0
+        types = sorted({a for _, a, _ in batch})
+        self.log(f"Event search round {self.round} ({', '.join(types)[:90]}): {len(new)} new speakers, "
+                 f"about ${self.spent:.2f} spent so far")
+        if self.dry >= 3:
+            self.stopped = "3 rounds in a row found almost no one new, so these topics have run dry"
+        return leads
+
+    def _check(self, raw):
+        """Keep a name only if it is on the event page given for it."""
+        pages = {}
+        for url in {r["url"] for r in raw}:
+            try:
+                pages[url] = norm(sources.page_text(url))
+            except sources.SourceError:
+                pages[url] = None
+        people, dropped = {}, 0
+        for r in raw:
+            key = norm(r["name"])
+            if not key or key in self.hosts or len(key.split()) < 2:
+                continue
+            text = pages.get(r["url"])
+            if text is not None and key not in text:
+                dropped += 1
+                continue
+            p = people.setdefault(key, {"name": r["name"], "titles": [], "companies": [], "sites": [], "events": {}})
+            if r["title"]:
+                p["titles"].append(r["title"])
+            if r["company"]:
+                p["companies"].append(r["company"])
+            if r["website"]:
+                p["sites"].append(r["website"])
+            p["events"].setdefault(norm(r["event"]) or r["url"], {"event": r["event"] or "Event", "url": r["url"],
+                                                                  "date": r["date"], "checked": text is not None})
+        if dropped:
+            self.log(f"{dropped} speaker {'name was' if dropped == 1 else 'names were'} not on the event page and left out")
+        excludes = self.icp.get("exclude") or []
+        leads = []
+        for key, p in people.items():
+            title = max(set(p["titles"]), key=p["titles"].count) if p["titles"] else ""
+            company = max(set(p["companies"]), key=p["companies"].count) if p["companies"] else ""
+            if _hits(" ".join([title, company]), excludes):
+                continue
+            evs = sorted(p["events"].values(), key=lambda e: e["date"] or "", reverse=True)
+            leads.append({
+                "lane": "podcast", "key": "p:" + key, "shows": 0, "source": "events", "name": p["name"],
+                "title": title, "company": company, "domain": norm_domain(p["sites"][0]) if p["sites"] else "",
+                "events": len(evs), "last_seen": evs[0]["date"] or "",
+                "evidence": [{"label": e["event"] + ("" if e["checked"] else " (page not checked)"), "url": e["url"],
+                              "date": e["date"], "kind": "event"} for e in evs[:8]],
+                "checks": {"title": "matches" if _hits(title, self.icp.get("titles") or []) else "not found"},
+            })
+        return leads
+
+
+def run_speakers(icp, log, host_names=None):
+    """One round of event search (used on its own and in tests)."""
+    s = SpeakerSearch(icp, log, host_names)
+    got = s.next_round()
+    if got is None:
+        log(f"Event search skipped: {s.stopped}")
+        return []
+    return got
+
+
+def merge_people(guests, speakers):
+    """One list of people: podcast guests and event speakers. Someone found in both keeps both reasons."""
+    by_key = {g["key"]: g for g in guests}
+    for g in guests:
+        g.setdefault("events", 0)
+    for s in speakers:
+        g = by_key.get(s["key"])
+        if not g:
+            by_key[s["key"]] = s
+            guests.append(s)
+            continue
+        have = {(e.get("url"), e.get("label")) for e in g.get("evidence") or []}
+        added = [e for e in s["evidence"] if (e.get("url"), e.get("label")) not in have]
+        if not added:
+            continue
+        g["events"] = g.get("events", 0) + len(added)
+        g["evidence"] = (g.get("evidence") or []) + added
+        for k in ("score", "band", "score_reasons"):
+            g.pop(k, None)  # more reasons to reach out, so score again
+        g["last_seen"] = max(g.get("last_seen") or "", s.get("last_seen") or "")
+        for k in ("title", "company", "domain"):
+            if not g.get(k) and s.get(k):
+                g[k] = s[k]
+    guests.sort(key=lambda x: (x.get("shows", 0) + x.get("events", 0), x.get("last_seen") or ""), reverse=True)
+    return guests

@@ -123,7 +123,7 @@ def score(lead, icp, site):
         add("Industry", 0, 25, "None of your industry words found" + ("" if site else ", and the website could not be read"))
 
     # 2 who we'd invite
-    if lead["lane"] == "podcast":
+    if lead["lane"] in ("podcast", "speakers"):
         t = lead.get("title", "")
         hit = _word_hits(t, icp.get("titles") or [])
         if hit:
@@ -131,7 +131,7 @@ def score(lead, icp, site):
         elif t:
             add("Seniority", 0, 20, f"{t} is not one of your titles")
         else:
-            add("Seniority", 8, 20, "Title not stated in the episodes")
+            add("Seniority", 10, 20, "Title not stated" + (" on the event page" if lead.get("source") == "events" else " in the episodes"))
     else:
         add("Seniority", 20, 20, "We invite the CEO and the head of " + (lead.get("invite") or ["ceo", "the area"])[-1])
 
@@ -177,9 +177,12 @@ def score(lead, icp, site):
         add("Country", 5, 10, "Country not clear")
 
     # 6 how strong the reason to reach out is
-    if lead["lane"] == "podcast":
-        n = lead.get("shows", 0)
-        add("Reason to reach out", 10 if n >= 3 else 6, 10, f"Guest on {n} shows lately")
+    if lead["lane"] in ("podcast", "speakers"):
+        n, e = lead.get("shows", 0), lead.get("events", 0)
+        parts = ([f"guest on {n} {'show' if n == 1 else 'shows'} lately"] if n else []) + \
+                ([f"speaking at {e} {'event' if e == 1 else 'events'}"] if e else [])
+        strong = n >= 3 or e >= 2 or (n and e)
+        add("Reason to reach out", 10 if strong else (7 if e else 6), 10, " and ".join(parts).capitalize() or "Seen once")
     else:
         n = lead.get("open_roles", 0)
         add("Reason to reach out", 10 if n >= 2 else 6, 10, f"{n} open role{'s' if n != 1 else ''} in this area")
