@@ -1,5 +1,6 @@
-"""The two lanes: podcast guests and companies hiring. Each returns leads keyed for merging."""
+"""The lanes: podcast guests and event speakers, and companies hiring. Each returns leads keyed for merging."""
 import datetime as dt
+import os
 import re
 
 import alerts
@@ -257,16 +258,20 @@ def run_hiring(icp, log):
         log("No hiring roles set, skipped")
         return []
     jobs = []
-    used = []
+    used, failed = [], []
     try:
         want = int(icp.get("target_hiring") or 100)
-        per_search = max(int(icp.get("max_jobs_per_search") or 100), min(1000, (want * 4) // max(1, len(kws) * len(countries)) + 1))
-        got = sources.apify_jobs(kws, countries, per_search, icp.get("max_usd") or 2)
+        # about 6 ads per company wanted, spread over the roles; small asks stay small and quick
+        per_search = min(1000, max(25, (want * 6) // max(1, len(kws) * len(countries))))
+        if os.environ.get("APIFY_TOKEN"):
+            log(f"Asking Apify for up to {per_search} LinkedIn job ads for each of {len(kws)} roles, this can take a few minutes")
+        got = sources.apify_jobs(kws, countries, per_search, icp.get("max_usd") or 2, log)
         if got is not None:
             jobs += got
             used.append(f"LinkedIn via Apify ({len(got)})")
     except sources.SourceError as e:
         log(f"Apify failed: {e}")
+        failed.append("Apify")
         alerts.check("Apify", e)
     try:
         got = sources.adzuna_jobs(kws, countries)
@@ -275,6 +280,7 @@ def run_hiring(icp, log):
             used.append(f"Adzuna ({len(got)})")
     except sources.SourceError as e:
         log(f"Adzuna failed: {e}")
+        failed.append("Adzuna")
     try:
         got = sources.reed_jobs(kws, countries)
         if got is not None:
@@ -282,6 +288,7 @@ def run_hiring(icp, log):
             used.append(f"Reed ({len(got)})")
     except sources.SourceError as e:
         log(f"Reed failed: {e}")
+        failed.append("Reed")
     watch = icp.get("watch_companies") or []
     if watch:
         n = 0
@@ -290,6 +297,9 @@ def run_hiring(icp, log):
                 jobs.append(j)
                 n += 1
         used.append(f"careers pages of {len(watch)} watched companies ({n} roles)")
+    if not used and failed:
+        log("Every job source failed this time (see above), so nothing to score. Try again, or add another source")
+        return []
     if not used:
         log("No job source connected. Add APIFY_TOKEN, ADZUNA_APP_ID and ADZUNA_APP_KEY, or REED_API_KEY in Render,"
             " or list companies to watch in the ICP")

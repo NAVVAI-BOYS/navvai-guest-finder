@@ -198,7 +198,36 @@ def _first(d, *keys):
     return ""
 
 
-def apify_jobs(keywords, countries, max_per_search=100, max_usd=2.0):
+def apify_run(actor, body, token, log=None, max_minutes=None):
+    """Start the scraper, wait for it to finish, then read its results. Big pulls take longer than the
+    5 minute limit of Apify's one-call endpoint, so this starts the run and checks back every 15 seconds."""
+    q = "token=" + urllib.parse.quote(token)
+    max_minutes = float(max_minutes or os.environ.get("APIFY_MAX_MINUTES", "30"))
+    run = fetch_json(f"https://api.apify.com/v2/acts/{actor}/runs?{q}", data=body, timeout=60).get("data") or {}
+    run_id, ds = run.get("id"), run.get("defaultDatasetId")
+    if not run_id:
+        raise SourceError("Apify did not start the run")
+    started, status, last_note = time.time(), run.get("status", "READY"), 0
+    while status in ("READY", "RUNNING"):
+        if time.time() - started > max_minutes * 60:
+            fetch_json(f"https://api.apify.com/v2/actor-runs/{run_id}/abort?{q}", data={}, timeout=30)
+            if log:
+                log(f"Apify still running after {max_minutes:g} minutes, stopped it and kept what it found")
+            break
+        time.sleep(0 if FIXTURE_DIR else 15)
+        info = fetch_json(f"https://api.apify.com/v2/actor-runs/{run_id}?{q}", timeout=30).get("data") or {}
+        status, ds = info.get("status", status), info.get("defaultDatasetId") or ds
+        if log and time.time() - last_note > 120:
+            last_note = time.time()
+            n = (info.get("stats") or {}).get("outputItems") or ""
+            log(f"Apify still pulling job ads ({int(time.time() - started) // 60} min{', ' + str(n) + ' so far' if n else ''})")
+    if status not in ("SUCCEEDED", "RUNNING", "READY", "ABORTED", "TIMED-OUT") and log:
+        log(f"Apify run ended as {status}, keeping whatever it found")
+    items = fetch_json(f"https://api.apify.com/v2/datasets/{ds}/items?clean=true&format=json&{q}", timeout=120)
+    return items if isinstance(items, list) else []
+
+
+def apify_jobs(keywords, countries, max_per_search=100, max_usd=2.0, log=None):
     token = os.environ.get("APIFY_TOKEN")
     if not token:
         return None
@@ -212,8 +241,7 @@ def apify_jobs(keywords, countries, max_per_search=100, max_usd=2.0):
         "includeDetails": False,
         "maxTotalChargeUsd": float(max_usd),
     }
-    url = f"https://api.apify.com/v2/acts/{actor}/run-sync-get-dataset-items?token={urllib.parse.quote(token)}"
-    items = fetch_json(url, data=body, timeout=300)
+    items = apify_run(actor, body, token, log)
     jobs = []
     for j in items if isinstance(items, list) else []:
         jobs.append({
