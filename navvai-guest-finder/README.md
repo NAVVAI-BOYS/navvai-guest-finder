@@ -125,3 +125,14 @@ This was tested end to end against recorded sample responses, not the live servi
 * Per month, all clients together: MONTHLY_SEARCH_BUDGET_USD in Render (150 by default). When it is used up, event searching stops for everyone and you get an alert
 * Per day: daily runs never ask for more than DAILY_MAX people per lane (150 by default), even when catching up on a weekly goal
 * Progress is saved after every search round, so a restart mid run keeps what was already found
+
+
+## Email finding order (cheapest first)
+
+Podcast guests and speakers:
+1. Pattern check: the usual addresses (jane@, jane.smith@, jsmith@ and so on) are checked with MillionVerifier on Apify, about $1 per 1,000 clear answers. Used only when exactly one guess is confirmed and the domain is not catch all
+2. Prospeo: charged only when it finds a verified email
+3. Anymailfinder: last resort
+
+Hiring companies: Anymailfinder finds the CEO and the head of the area (there is no name to guess from).
+Set GUESS_EMAILS=0 in Render to switch the pattern check off.

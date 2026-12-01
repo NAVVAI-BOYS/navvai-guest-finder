@@ -902,10 +902,26 @@ def do_find_emails(cid, lane, keys):
         use_prospeo = lane in PERSON_LANES and bool(os.environ.get("PROSPEO_API_KEY"))
         has_amf = bool(os.environ.get("ANYMAILFINDER_API_KEY"))
         log(f"Finding emails for {len(rows)} {dict(podcast='guests', speakers='speakers', hiring='companies')[lane]} with "
-            + ("Prospeo first, then Anymailfinder for any it misses" if use_prospeo and has_amf else
+            + ("the cheapest first: pattern check, then Prospeo, then Anymailfinder as the last resort"
+               if lane in PERSON_LANES and os.environ.get("APIFY_TOKEN") and use_prospeo and has_amf else
+               "Prospeo first, then Anymailfinder for any it misses" if use_prospeo and has_amf else
                "Prospeo" if use_prospeo else "Anymailfinder"))
         idx = contacted_index(cid)
-        tally = {"Prospeo": 0, "Anymailfinder": 0}
+        tally = {"Verified guess": 0, "Prospeo": 0, "Anymailfinder": 0}
+        guessed = {}
+        if lane in PERSON_LANES and os.environ.get("APIFY_TOKEN") and os.environ.get("GUESS_EMAILS", "1") == "1":
+            wants = {l["key"]: sources.email_guesses(l["name"], l.get("domain") or l.get("website") or "") for l in rows}
+            wants = {k: v for k, v in wants.items() if v}
+            if wants:
+                log(f"Step 1, cheapest: checking the usual email patterns for {len(wants)} people "
+                    f"({sum(len(v) for v in wants.values())} checks, about ${sum(len(v) for v in wants.values()) / 1000:.2f})")
+                try:
+                    guessed = sources.verify_guesses(wants, log)
+                except sources.SourceError as e:
+                    log(f"Email check failed, going straight to the paid finders: {str(e)[:120]}")
+                    alerts.check("Apify", e)
+                log(f"Step 1 confirmed {len(guessed)} of {len(wants)}. The rest go to "
+                    + ("Prospeo, then Anymailfinder as the last resort" if use_prospeo else "Anymailfinder"))
         stop = {"prospeo": None}
         busy = {"n": 0}
 
@@ -921,6 +937,9 @@ def do_find_emails(cid, lane, keys):
         def one(l):
             found = []
             if lane in PERSON_LANES:
+                if l["key"] in guessed:
+                    return [{"email": guessed[l["key"]], "status": "valid", "name": l["name"], "title": l.get("title", ""),
+                             "linkedin": "", "category": "", "provider": "Verified guess"}]
                 r = None
                 if use_prospeo and not stop["prospeo"]:
                     try:
@@ -981,8 +1000,9 @@ def do_find_emails(cid, lane, keys):
             log(f"{stop['prospeo']}, so Anymailfinder was used for the rest")
         if stop.get("amf"):
             log(f"Anymailfinder is out of credits or rejected the key, so {untouched} leads were not looked up and stay as they were")
-        if use_prospeo:
-            log(f"Emails found: {tally.get('Prospeo', 0)} by Prospeo, {tally.get('Anymailfinder', 0)} by Anymailfinder")
+        if lane in PERSON_LANES:
+            log(f"Emails found: {tally.get('Verified guess', 0)} by pattern check (cheapest), {tally.get('Prospeo', 0)} by Prospeo, "
+                f"{tally.get('Anymailfinder', 0)} by Anymailfinder (last resort)")
         log(f"Done. {got} of {len(rows)} have a verified email and are ready to send"
             + (f". {skipped} emails were already on the contacted record and were left off" if skipped else ""))
     except Exception as e:  # noqa: BLE001

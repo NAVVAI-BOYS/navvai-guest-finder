@@ -667,3 +667,46 @@ Return only a JSON array, one object per company in order, with keys:
         out.append({"employees": emp, "deal": deal if deal in ("large", "medium", "small", "consumer") else "",
                     "fit": fit, "note": str(r.get("note") or "")[:140]})
     return out
+
+
+# ------------------------------------------------------------ cheapest email step: guess the address, then verify it
+
+def email_guesses(full_name, domain):
+    """The usual work email patterns for a name at a domain, most common first."""
+    import unicodedata
+    name = unicodedata.normalize("NFKD", full_name).encode("ascii", "ignore").decode().lower()
+    name = re.sub(r"\b(dr|mr|mrs|ms|prof|jr|sr|ii|iii|phd|mba|cpa)\b\.?", " ", name)
+    parts = [re.sub(r"[^a-z]", "", p) for p in name.replace("-", " ").split()]
+    parts = [p for p in parts if p]
+    domain = (domain or "").lower().strip().removeprefix("www.")
+    if len(parts) < 2 or "." not in domain:
+        return []
+    f, l = parts[0], parts[-1]
+    pats = [f"{f}@", f"{f}.{l}@", f"{f}{l}@", f"{f[0]}{l}@", f"{f[0]}.{l}@", f"{f}{l[0]}@", f"{l}@", f"{f}_{l}@"]
+    return list(dict.fromkeys(p + domain for p in pats))
+
+
+def verify_guesses(people, log=None):
+    """people: {key: [guesses]}. Verifies every guess in one Apify run (MillionVerifier, about $1 per 1,000
+    clear answers, catch all and unknown are free). Returns {key: email} only where exactly one guess is confirmed
+    and the domain is not catch all, so nothing here is a coin flip."""
+    token = os.environ.get("APIFY_TOKEN")
+    if not token or not people:
+        return {}
+    actor = os.environ.get("APIFY_VERIFY_ACTOR", "account56~email-verifier")
+    emails = sorted({e for g in people.values() for e in g})
+    items = apify_run(actor, {"emails": emails}, token, log, max_minutes=15)
+    res = {}
+    for it in items:
+        e = str(it.get("email", "")).lower()
+        if e:
+            res[e] = (str(it.get("result", "")).lower(), str(it.get("quality", "")).lower(), bool(it.get("role")))
+    out = {}
+    for key, guesses in people.items():
+        rs = [(e, res.get(e)) for e in guesses]
+        if any(r and r[0] == "catch_all" for _, r in rs):
+            continue  # the domain accepts anything, so a guess cannot be proven
+        good = [e for e, r in rs if r and r[0] == "ok" and r[1] != "bad" and not r[2]]
+        if len(good) == 1:
+            out[key] = good[0]
+    return out
