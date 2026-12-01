@@ -1,0 +1,916 @@
+"""Navvai Guest Finder: one site, many clients. Finds podcast guests and companies hiring, keeps the record, pushes to Instantly."""
+import calendar
+import copy
+import csv
+import hmac
+import io
+import os
+import re
+import secrets
+import threading
+import time
+
+from flask import Flask, Response, jsonify, request, send_from_directory, session
+
+import enrich
+import lanes
+import sources
+import store
+from store import load, new_id, norm, norm_company, norm_domain, now, save
+
+app = Flask(__name__, static_folder="static", static_url_path="/static")
+app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(16)
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
+                  PERMANENT_SESSION_LIFETIME=60 * 60 * 24 * 30)
+ADMIN_KEY = os.environ.get("ADMIN_KEY", "")
+FREE_MAIL = {"gmail.com", "googlemail.com", "yahoo.com", "hotmail.com", "outlook.com", "icloud.com", "aol.com", "live.com", "me.com", "proton.me", "protonmail.com"}
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[a-z]{2,}$", re.I)
+RUNS = {}  # client_id -> {"running": bool, "log": [...], "started": str}
+
+# ------------------------------------------------------------------ seed clients
+
+BLANK_ICP = {
+    "summary": "", "countries": ["us"], "industries": [], "titles": [], "podcast_topics": [], "hiring_roles": [],
+    "exclude": [], "exclude_hiring": ["recruitment", "recruiting", "staffing", "talent solutions", "headhunter"],
+    "min_shows": 2, "lookback_days": 180, "max_shows": 150, "min_employees": 0, "max_employees": 0,
+    "max_jobs_per_search": 100, "max_usd": 2, "host_names": [], "auto_daily": False, "watch_companies": [],
+    "target_podcast": 100, "target_hiring": 100, "min_score": 7,
+}
+
+SEEDS = [
+    {"name": "Navvai", "icp": {
+        "summary": "Established US B2B firms selling $50k+ deals to a small group of senior buyers, with a leader willing to be the face.",
+        "countries": ["us"],
+        "industries": ["software", "saas", "cybersecurity", "security", "technology", "it services", "automation", "data",
+                       "telecom", "engineering", "healthcare", "fintech", "financial services", "manufacturing", "logistics"],
+        "titles": ["ceo", "founder", "co founder", "president", "cro", "chief revenue officer", "cmo",
+                   "chief marketing officer", "coo", "managing director", "chief executive officer"],
+        "podcast_topics": ["b2b sales leadership", "b2b growth", "saas founder", "enterprise technology leadership",
+                           "cybersecurity leadership", "revenue leadership", "manufacturing leadership",
+                           "logistics technology", "healthtech leadership", "fintech founders"],
+        "hiring_roles": ["head of marketing", "demand generation", "head of partnerships", "partnerships manager",
+                         "content marketing manager", "podcast producer", "field marketing", "head of growth",
+                         "brand manager", "business development director"],
+        "exclude": ["agency", "staffing", "recruitment", "m&a advisor", "mergers and acquisitions", "business broker"],
+        "host_names": ["Darnel Green", "Joshua Miller", "Damarie Campbell"],
+    }},
+    {"name": "TradeGauge", "icp": {
+        "summary": "Lenders, CPA firms, M&A firms, private equity and independent sponsors in the lower middle market. Firms with 30+ staff.",
+        "countries": ["us", "ca", "gb"],
+        "industries": ["accounting", "cpa", "m&a", "mergers", "private equity", "sba", "lending", "bank",
+                       "transaction advisory", "business brokerage", "independent sponsor"],
+        "titles": ["managing director", "partner", "managing partner", "ceo", "founder", "president", "principal",
+                   "director", "practice leader", "svp", "head of"],
+        "podcast_topics": ["quality of earnings", "m&a lower middle market", "sba lending", "business brokers",
+                           "private equity lower middle market", "transaction advisory", "exit planning",
+                           "independent sponsor", "search fund"],
+        "hiring_roles": ["quality of earnings", "transaction advisory", "due diligence manager", "financial due diligence",
+                         "qoe senior", "deal advisory"],
+        "exclude": ["law firm", "attorney", "solicitor"],
+        "min_employees": 30,
+        "host_names": ["Darnel Green", "Jeff Cree"],
+    }},
+    {"name": "Protected Harbor", "icp": {
+        "summary": "US healthcare, SaaS and logistics companies (about 25 to 500 staff) with a business critical application. Tech leaders only, no CEOs. Show: The Infrastructure Edge.",
+        "countries": ["us"],
+        "industries": ["healthcare", "health system", "hospital", "healthtech", "medical", "clinical", "telehealth", "saas",
+                       "software", "logistics", "supply chain", "cloud"],
+        "titles": ["cto", "cio", "ciso", "chief technology officer", "chief information officer",
+                   "chief information security officer", "vp engineering", "vp of engineering", "head of engineering",
+                   "head of devops", "director of it", "it director", "head of it", "head of infrastructure",
+                   "director of infrastructure", "founder", "co founder"],
+        "podcast_topics": ["healthcare it leadership", "healthcare cio", "saas cto", "devops leadership",
+                           "healthcare cybersecurity", "it infrastructure leadership", "business continuity",
+                           "cloud infrastructure", "logistics technology", "healthtech cto"],
+        "hiring_roles": ["devops engineer", "site reliability engineer", "it manager", "systems administrator",
+                         "cloud engineer", "infrastructure engineer", "it director", "network engineer",
+                         "head of it", "security engineer"],
+        "exclude": ["managed service provider", "msp", "staffing", "recruitment", "agency"],
+        "min_employees": 25, "max_employees": 500,
+    }},
+    {"name": "SitePro", "icp": {
+        "summary": "Channel partners: hardware and sensor businesses strong in their niche but weak on SCADA, who would bundle or refer SitePro's platform. Oil and gas, water, utilities, agriculture.",
+        "countries": ["us", "ca"],
+        "industries": ["industrial iot", "iot", "sensor", "sensors", "instrumentation", "scada", "telemetry", "oil and gas",
+                       "water", "wastewater", "utilities", "flow", "automation", "agriculture", "smart city", "energy"],
+        "titles": ["ceo", "founder", "co founder", "president", "owner", "vp sales", "vp of sales",
+                   "vp business development", "head of partnerships", "director of partnerships", "cto",
+                   "vp engineering", "general manager"],
+        "podcast_topics": ["industrial iot", "scada", "oil and gas technology", "water utility technology",
+                           "industrial automation", "iot sensors", "smart water", "ag tech", "digital oilfield",
+                           "critical infrastructure cybersecurity"],
+        "hiring_roles": ["scada engineer", "controls engineer", "automation engineer", "iot software engineer",
+                         "telemetry engineer", "channel partner manager", "partnerships manager"],
+        "exclude": ["staffing", "recruitment", "agency"],
+        "min_employees": 10, "max_employees": 1000,
+        "host_names": ["Dustin Brown"],
+    }},
+    {"name": "Skyrelis", "icp": {
+        "summary": "North American companies running AI agents in production: AI native B2B SaaS (20 to 200 staff, CTO and CPO first) and mid size enterprise (200 to 2,000 staff, platform and security leads, CISO, CIO, CTO). Show: The Agent Control Room.",
+        "countries": ["us", "ca"],
+        "industries": ["ai", "artificial intelligence", "agents", "agentic", "llm", "saas", "software", "platform",
+                       "enterprise", "fintech", "healthcare", "insurance"],
+        "titles": ["cto", "cpo", "ciso", "cio", "chief technology officer", "chief product officer",
+                   "chief information security officer", "chief information officer", "vp engineering",
+                   "vp of engineering", "head of platform", "head of ai", "vp of ai", "head of security",
+                   "director of platform engineering", "founder", "co founder"],
+        "podcast_topics": ["ai agents", "agentic ai", "ai security", "llm in production", "ai in the enterprise",
+                           "cto ai strategy", "platform engineering", "ai native startups", "mlops", "ciso ai"],
+        "hiring_roles": ["ai engineer", "ai platform engineer", "machine learning engineer", "llm engineer",
+                         "agent engineer", "head of ai", "ai security engineer", "applied ai engineer"],
+        "exclude": ["staffing", "recruitment", "agency"],
+        "min_employees": 20, "max_employees": 2000,
+        "host_names": ["Jaz Lin"],
+    }},
+]
+
+
+def seed():
+    data = load()
+    if data["clients"]:
+        return
+    for s in SEEDS:
+        cid = new_id()
+        icp = copy.deepcopy(BLANK_ICP)
+        icp.update(s["icp"])
+        data["clients"][cid] = {"id": cid, "name": s["name"], "icp": icp, "created": now(),
+                                "instantly": {"api_key": "", "podcast_campaign": "", "hiring_campaign": ""},
+                                "last_run": ""}
+        data["leads"][cid] = {}
+        data["contacted"][cid] = []
+        data["runs"][cid] = []
+    save()
+
+
+seed()
+
+# ------------------------------------------------------------------ auth
+
+
+@app.before_request
+def guard():
+    if request.path.startswith("/api/") and not ADMIN_KEY and os.environ.get("ALLOW_OPEN") != "1":
+        return jsonify(error="Set ADMIN_KEY in Render before using the site"), 503
+    if request.path.startswith("/api/") and request.path not in ("/api/login", "/api/me"):
+        if ADMIN_KEY and not session.get("ok"):
+            return jsonify(error="Please log in"), 401
+
+
+@app.post("/api/login")
+def login():
+    key = (request.get_json(silent=True) or {}).get("key", "")
+    if not ADMIN_KEY or hmac.compare_digest(key, ADMIN_KEY):
+        session.permanent = True
+        session["ok"] = True
+        return jsonify(ok=True)
+    return jsonify(error="That key is not right"), 401
+
+
+@app.post("/api/logout")
+def logout():
+    session.clear()
+    return jsonify(ok=True)
+
+
+@app.get("/api/me")
+def me():
+    return jsonify(logged_in=bool(session.get("ok")) or not ADMIN_KEY, open=not ADMIN_KEY)
+
+
+# ------------------------------------------------------------------ helpers
+
+def client_or_404(cid):
+    c = load()["clients"].get(cid)
+    if not c:
+        raise LookupError(cid)
+    return c
+
+
+@app.errorhandler(LookupError)
+def not_found(_):
+    return jsonify(error="Client not found"), 404
+
+
+def public_client(c):
+    inst = c.get("instantly", {})
+    key = inst.get("api_key") or ""
+    leads = load()["leads"].get(c["id"], {})
+    counts = {}
+    for l in leads.values():
+        counts.setdefault(l["lane"], {}).setdefault(l["status"], 0)
+        counts[l["lane"]][l["status"]] += 1
+    return {"id": c["id"], "name": c["name"], "icp": c["icp"], "last_run": c.get("last_run", ""), "website": c.get("website", ""),
+            "instantly": {"has_key": bool(key) or bool(os.environ.get("INSTANTLY_API_KEY")),
+                          "key_hint": ("..." + key[-4:]) if key else ("from Render" if os.environ.get("INSTANTLY_API_KEY") else ""),
+                          "podcast_campaign": inst.get("podcast_campaign", ""),
+                          "hiring_campaign": inst.get("hiring_campaign", "")},
+            "counts": counts, "contacted": len(load()["contacted"].get(c["id"], [])),
+            "running": RUNS.get(c["id"], {}).get("running", False)}
+
+
+def contacted_index(cid):
+    idx = {"email": set(), "name": set(), "company": set(), "domain": set()}
+    for e in load()["contacted"].get(cid, []):
+        for k in idx:
+            if e.get(k):
+                idx[k].add(e[k])
+    return idx
+
+
+def is_contacted(lead, idx):
+    if lead["lane"] == "podcast":
+        return norm(lead["name"]) in idx["name"]
+    return (norm_company(lead["company"]) in idx["company"]) or (bool(lead.get("domain")) and lead["domain"] in idx["domain"])
+
+
+def add_contacted(cid, entries, source):
+    data = load()
+    lst = data["contacted"].setdefault(cid, [])
+    idx = contacted_index(cid)
+    added = 0
+    for e in entries:
+        rec = {"email": (e.get("email") or "").lower().strip(), "name": norm(e.get("name")),
+               "company": norm_company(e.get("company")), "domain": norm_domain(e.get("domain")),
+               "source": source, "date": now()}
+        if rec["email"] and not rec["domain"]:
+            d = rec["email"].split("@")[-1]
+            if d not in FREE_MAIL:
+                rec["domain"] = d
+        if not any(rec.values()):
+            continue
+        if (rec["email"] and rec["email"] in idx["email"]) or (not rec["email"] and rec["name"] and rec["name"] in idx["name"]):
+            continue
+        lst.append(rec)
+        for k in ("email", "name", "company", "domain"):
+            if rec[k]:
+                idx[k].add(rec[k])
+        added += 1
+    # leads that now match the record leave the "new" pile
+    for l in data["leads"].get(cid, {}).values():
+        if l["status"] == "new" and is_contacted(l, idx):
+            l["status"] = "contacted"
+    return added
+
+
+# ------------------------------------------------------------------ clients
+
+@app.get("/api/state")
+def state():
+    data = load()
+    return jsonify(clients=[public_client(c) for c in sorted(data["clients"].values(), key=lambda c: c["created"])],
+                   storage=store.storage_state(),
+                   sources={"apify": bool(os.environ.get("APIFY_TOKEN")),
+                            "adzuna": bool(os.environ.get("ADZUNA_APP_ID") and os.environ.get("ADZUNA_APP_KEY")),
+                            "ai": bool(os.environ.get("ANTHROPIC_API_KEY")),
+                            "podcastindex": bool(os.environ.get("PODCASTINDEX_KEY") and os.environ.get("PODCASTINDEX_SECRET")),
+                            "youtube": bool(os.environ.get("YOUTUBE_API_KEY")),
+                            "reed": bool(os.environ.get("REED_API_KEY")),
+                            "emails": bool(os.environ.get("ANYMAILFINDER_API_KEY")),
+                            "apple": True})
+
+
+@app.post("/api/clients")
+def create_client():
+    body = request.get_json(silent=True) or {}
+    name = (body.get("name") or "").strip()
+    if not name:
+        return jsonify(error="Give the client a name"), 400
+    data = load()
+    icp = copy.deepcopy(BLANK_ICP)
+    tpl = data["clients"].get(body.get("template") or "")
+    if tpl:
+        icp.update(copy.deepcopy(tpl["icp"]))
+        icp["host_names"] = []
+        icp["auto_daily"] = False
+    drafted, note = False, ""
+    if body.get("website") or body.get("notes"):
+        got, note = draft_icp(name, body.get("website"), body.get("notes"))
+        if got:
+            icp.update({k: v for k, v in got.items() if v not in ("", [], None) or k.endswith("employees")})
+            icp["host_names"] = []
+            drafted = True
+    cid = new_id()
+    data["clients"][cid] = {"id": cid, "name": name, "icp": icp, "created": now(), "website": norm_domain(body.get("website", "")),
+                            "instantly": {"api_key": "", "podcast_campaign": "", "hiring_campaign": ""}, "last_run": ""}
+    data["leads"][cid], data["contacted"][cid], data["runs"][cid] = {}, [], []
+    save()
+    return jsonify({**public_client(data["clients"][cid]), "drafted": drafted, "draft_note": note})
+
+
+LIST_FIELDS = ["countries", "industries", "titles", "podcast_topics", "hiring_roles", "exclude", "exclude_hiring", "host_names",
+               "watch_companies"]
+NUM_FIELDS = ["min_shows", "lookback_days", "max_shows", "min_employees", "max_employees", "max_jobs_per_search", "max_usd",
+              "target_podcast", "target_hiring", "min_score"]
+
+
+@app.put("/api/clients/<cid>")
+def update_client(cid):
+    c = client_or_404(cid)
+    body = request.get_json(silent=True) or {}
+    if body.get("name"):
+        c["name"] = body["name"].strip()
+    icp = body.get("icp") or {}
+    for f in LIST_FIELDS:
+        if f in icp:
+            v = icp[f]
+            if isinstance(v, str):
+                v = [x.strip() for x in re.split(r"[\n,]", v) if x.strip()]
+            c["icp"][f] = [x.lower() if f == "countries" else x for x in v]
+    for f in NUM_FIELDS:
+        if f in icp:
+            try:
+                c["icp"][f] = float(icp[f]) if f in ("max_usd", "min_score") else int(icp[f])
+                if f == "min_score" and not 7 <= c["icp"][f] <= 10:
+                    return jsonify(error="The lowest score to keep must be between 7 and 10"), 400
+                if f.startswith("target_") and c["icp"][f] not in AMOUNTS:
+                    return jsonify(error="Pick 20, 50, 100, 250, 500 or 1000"), 400
+            except (TypeError, ValueError):
+                return jsonify(error=f"{f.replace('_', ' ')} must be a number"), 400
+    if "summary" in icp:
+        c["icp"]["summary"] = str(icp["summary"])[:600]
+    if "auto_daily" in icp:
+        c["icp"]["auto_daily"] = bool(icp["auto_daily"])
+    inst = body.get("instantly") or {}
+    for f in ("podcast_campaign", "hiring_campaign"):
+        if f in inst:
+            c["instantly"][f] = inst[f].strip()
+    if inst.get("api_key"):
+        c["instantly"]["api_key"] = inst["api_key"].strip()
+    if inst.get("clear_key"):
+        c["instantly"]["api_key"] = ""
+    save()
+    return jsonify(public_client(c))
+
+
+def draft_icp(name, website, notes):
+    """Returns (icp dict, error text). Reads the website and asks Claude for an ICP."""
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        return None, "Add ANTHROPIC_API_KEY in Render to draft an ICP from a website"
+    site_text = ""
+    dom = norm_domain(website or "")
+    if dom:
+        try:
+            site = sources.fetch_site(dom)
+            site_text = f"{site['title']}\n{site['about']}\n{site['text'][:5000]}"
+        except sources.SourceError as e:
+            return None, f"Could not read {dom}: {str(e)[:120]}"
+    notes = str(notes or "")[:4000]
+    if not (site_text or notes):
+        return None, "Give a website, some notes, or both"
+    try:
+        return sources.claude_icp(name, site_text, notes), ""
+    except sources.SourceError as e:
+        return None, str(e)[:200]
+
+
+@app.post("/api/clients/<cid>/prefill")
+def prefill(cid):
+    """Draft an ICP from the client's website and any notes. Returns a suggestion; nothing is saved until Save."""
+    c = client_or_404(cid)
+    body = request.get_json(silent=True) or {}
+    icp, err = draft_icp(c["name"], body.get("website"), body.get("notes"))
+    if err:
+        return jsonify(error=err), 400
+    return jsonify(icp=icp)
+
+
+@app.delete("/api/clients/<cid>")
+def delete_client(cid):
+    client_or_404(cid)
+    data = load()
+    for k in ("clients", "leads", "contacted", "runs"):
+        data[k].pop(cid, None)
+    save()
+    return jsonify(ok=True)
+
+
+# ------------------------------------------------------------------ runs
+
+AMOUNTS = (20, 50, 100, 250, 500, 1000)
+
+
+def target_for(icp, lane):
+    try:
+        return max(1, int(icp.get(f"target_{lane}") or 100))
+    except (TypeError, ValueError):
+        return 100
+
+
+def do_run(cid, which, amount=None):
+    """amount: one number for both lanes, or {"podcast": n, "hiring": n}"""
+    RUNS[cid] = {"running": True, "log": [], "started": now()}
+    log_lines = RUNS[cid]["log"]
+
+    def log(msg):
+        log_lines.append(f"{time.strftime('%H:%M:%S')} {msg}")
+        print(f"RUN {cid} {msg}", flush=True)
+
+    found = {"podcast": 0, "hiring": 0}
+    new_count = {"podcast": 0, "hiring": 0}
+    try:
+        c = client_or_404(cid)
+        icp = dict(c["icp"])
+        if isinstance(amount, dict):
+            for lane, n in amount.items():
+                icp[f"target_{lane}"] = n
+        elif amount:
+            icp["target_podcast"] = icp["target_hiring"] = amount
+        results = []
+        if "podcast" in which:
+            log("Podcast guests: searching shows")
+            results += lanes.run_podcast(icp, log, icp.get("host_names"))
+        if "hiring" in which:
+            log("Hiring: pulling job ads")
+            results += lanes.run_hiring(icp, log)
+        data = load()
+        leads = data["leads"].setdefault(cid, {})
+        idx = contacted_index(cid)
+        target = {lane: target_for(icp, lane) for lane in ("podcast", "hiring")}
+        held_back = {"podcast": 0, "hiring": 0}
+        # score: fresh candidates (up to 3x the target) get their website read and an ICP score,
+        # then each lane is ordered best score first so the target keeps the strongest fits
+        ordered = []
+        for lane in ("podcast", "hiring"):
+            lane_rows = [r for r in results if r["lane"] == lane]
+            if not lane_rows:
+                continue
+            fresh = [r for r in lane_rows if r["key"] not in leads and not is_contacted(r, idx)][: target[lane] * 4]
+            rest = [r for r in lane_rows if r not in fresh]
+            for r in rest:
+                old = leads.get(r["key"]) or {}
+                for k in ("score", "band", "score_reasons", "what_they_do", "website", "domain"):
+                    if old.get(k) and not r.get(k):
+                        r[k] = old[k]
+            needs = fresh + [r for r in rest if "score" not in r]
+            enrich.enrich(needs, icp, log)
+            floor = float(icp.get("min_score") or 7)
+            below = [r for r in fresh if r.get("score", 0) < floor]
+            if below:
+                n_b = len(below)
+                noun = ("guest" if n_b == 1 else "guests") if lane == "podcast" else ("company" if n_b == 1 else "companies")
+                log(f"{n_b} {noun} scored under {floor:g} out of 10 and {'was' if n_b == 1 else 'were'} left out")
+            fresh = sorted([r for r in fresh if r.get("score", 0) >= floor], key=lambda r: r["score"], reverse=True)
+            results = [r for r in results if r not in below]
+            ordered += rest + fresh
+        for r in ordered:
+            found[r["lane"]] += 1
+            old = leads.get(r["key"])
+            if not old and not is_contacted(r, idx) and new_count[r["lane"]] >= target[r["lane"]]:
+                held_back[r["lane"]] += 1
+                continue
+            if old:
+                status = old["status"]
+                r["first_seen"] = old.get("first_seen", now())
+                r["notes"] = old.get("notes", "")
+            else:
+                status = "contacted" if is_contacted(r, idx) else "new"
+                r["first_seen"] = now()
+                if status == "new":
+                    new_count[r["lane"]] += 1
+            r["status"] = status
+            r["updated"] = now()
+            leads[r["key"]] = r
+        c["last_run"] = now()
+        data["runs"].setdefault(cid, []).insert(0, {"date": now(), "lanes": which, "found": found, "new": new_count,
+                                                    "log": log_lines[-40:]})
+        data["runs"][cid] = data["runs"][cid][:30]
+        save()
+        for lane, label, more in (("podcast", "podcast guests", "add podcast topics, add countries or look back further"),
+                                  ("hiring", "hiring companies", "add hiring roles or countries")):
+            if lane not in which:
+                continue
+            if new_count[lane] < target[lane]:
+                log(f"{label.capitalize()}: {new_count[lane]} new of the {target[lane]} wanted. To find more, {more}")
+            else:
+                log(f"{label.capitalize()}: hit the target of {target[lane]} new"
+                    + (f" ({held_back[lane]} more held back for the next run)" if held_back[lane] else ""))
+        for run_rec in data["runs"][cid][:1]:
+            run_rec["target"] = target
+        log(f"Done. New: {new_count['podcast']} podcast guests, {new_count['hiring']} hiring companies")
+    except Exception as e:  # noqa: BLE001
+        log(f"Run stopped: {e}")
+    finally:
+        RUNS[cid]["running"] = False
+
+
+@app.post("/api/clients/<cid>/run")
+def run(cid):
+    client_or_404(cid)
+    which = (request.get_json(silent=True) or {}).get("lanes") or ["podcast", "hiring"]
+    which = [w for w in which if w in ("podcast", "hiring")]
+    body = request.get_json(silent=True) or {}
+    amount = body.get("amounts") or body.get("amount")
+    if amount is not None:
+        vals = amount.values() if isinstance(amount, dict) else [amount]
+        try:
+            vals = [int(v) for v in vals]
+        except (TypeError, ValueError):
+            vals = [0]
+        if any(v not in AMOUNTS for v in vals):
+            return jsonify(error="Pick 20, 50, 100, 250, 500 or 1000"), 400
+        amount = {k: int(v) for k, v in amount.items() if k in ("podcast", "hiring")} if isinstance(amount, dict) else int(amount)
+    if RUNS.get(cid, {}).get("running"):
+        return jsonify(error="A run is already going for this client"), 409
+    t = threading.Thread(target=do_run, args=(cid, which, amount), daemon=True)
+    t.start()
+    return jsonify(started=True)
+
+
+@app.get("/api/clients/<cid>/run")
+def run_status(cid):
+    client_or_404(cid)
+    r = RUNS.get(cid, {"running": False, "log": []})
+    return jsonify(running=r["running"], log=r["log"][-60:], history=load()["runs"].get(cid, [])[:10])
+
+
+def daily_loop():
+    while True:
+        time.sleep(int(os.environ.get("AUTO_CHECK_SECONDS", "1800")))
+        try:
+            for c in list(load()["clients"].values()):
+                if not c["icp"].get("auto_daily") or RUNS.get(c["id"], {}).get("running"):
+                    continue
+                last = c.get("last_run") or ""
+                if not last or time.time() - calendar.timegm(time.strptime(last, "%Y-%m-%dT%H:%M:%SZ")) > 86400:
+                    do_run(c["id"], ["podcast", "hiring"])
+        except Exception as e:  # noqa: BLE001
+            print(f"AUTO loop error: {e}", flush=True)
+
+
+if os.environ.get("AUTO_RUNS", "1") == "1":
+    threading.Thread(target=daily_loop, daemon=True).start()
+
+# ------------------------------------------------------------------ leads
+
+
+@app.get("/api/clients/<cid>/leads")
+def get_leads(cid):
+    client_or_404(cid)
+    lane = request.args.get("lane", "podcast")
+    status = request.args.get("status", "new")
+    rows = [l for l in load()["leads"].get(cid, {}).values() if l["lane"] == lane and (status == "all" or l["status"] == status)]
+    rows.sort(key=lambda x: (x.get("score", 0), x.get("shows", 0) or x.get("open_roles", 0)), reverse=True)
+    return jsonify(leads=rows)
+
+
+@app.post("/api/clients/<cid>/leads/status")
+def set_status(cid):
+    client_or_404(cid)
+    body = request.get_json(silent=True) or {}
+    status = body.get("status")
+    if status not in ("new", "skipped", "exported", "contacted", "ready", "no_email"):
+        return jsonify(error="Unknown status"), 400
+    leads = load()["leads"].get(cid, {})
+    n = 0
+    for k in body.get("keys", []):
+        if k in leads:
+            leads[k]["status"] = status
+            n += 1
+    save()
+    return jsonify(updated=n)
+
+
+def split_name(full):
+    parts = (full or "").split()
+    return (parts[0] if parts else ""), (" ".join(parts[1:]) if len(parts) > 1 else "")
+
+
+def csv_response(rows, header, filename):
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(header)
+    for r in rows:
+        w.writerow([r.get(h, "") for h in header])
+    return Response(buf.getvalue(), mimetype="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@app.post("/api/clients/<cid>/export")
+def export(cid):
+    c = client_or_404(cid)
+    body = request.get_json(silent=True) or request.form
+    lane = body.get("lane", "podcast")
+    keys = body.get("keys") or []
+    if isinstance(keys, str):
+        keys = [k for k in keys.split(",") if k]
+    leads = load()["leads"].get(cid, {})
+    picked = [leads[k] for k in keys if k in leads and leads[k]["lane"] == lane] if keys else \
+        [l for l in leads.values() if l["lane"] == lane and l["status"] == "new"]
+    rows = []
+    for l in picked:
+        if lane == "podcast":
+            first, last = split_name(l["name"])
+            rows.append({"full_name": l["name"], "first_name": first, "last_name": last, "company_name": l["company"],
+                         "domain": l.get("domain", ""), "title": l["title"], "icp_score": l.get("score", ""),
+                         "fit": l.get("band", ""), "what_they_do": l.get("what_they_do", ""), "shows": l.get("shows", ""),
+                         "proof": l["evidence"][0]["url"] if l["evidence"] else "", "lead_key": l["key"]})
+        else:
+            for cat in l.get("invite", ["ceo"]):
+                rows.append({"company_name": l["company"], "domain": l.get("domain", ""),
+                             "decision_maker_category": cat, "icp_score": l.get("score", ""), "fit": l.get("band", ""),
+                             "what_they_do": l.get("what_they_do", ""), "hiring_for": l.get("hiring_for", ""),
+                             "proof": l["evidence"][0]["url"] if l["evidence"] else "", "lead_key": l["key"]})
+        l["status"] = "exported"
+        l["exported"] = now()
+    save()
+    header = (["full_name", "first_name", "last_name", "company_name", "domain", "title", "icp_score", "fit", "what_they_do",
+               "shows", "proof", "lead_key"]
+              if lane == "podcast" else ["company_name", "domain", "decision_maker_category", "icp_score", "fit", "what_they_do",
+                                         "hiring_for", "proof", "lead_key"])
+    safe = re.sub(r"[^A-Za-z0-9]+", "_", c["name"]).strip("_")
+    return csv_response(rows, header, f"{safe}_{'Podcast_Guests' if lane == 'podcast' else 'Hiring'}_{time.strftime('%Y-%m-%d')}.csv")
+
+
+# ------------------------------------------------------------------ upload emails back, push to Instantly
+
+def _col(row, *names):
+    low = {k.lower().strip().replace(" ", "_"): v for k, v in row.items() if k}
+    for n in names:
+        if low.get(n):
+            return low[n].strip()
+    return ""
+
+
+@app.post("/api/clients/<cid>/upload")
+def upload(cid):
+    client_or_404(cid)
+    lane = request.form.get("lane", "podcast")
+    f = request.files.get("file")
+    if not f:
+        return jsonify(error="Choose a CSV file"), 400
+    text = f.read().decode("utf-8-sig", "replace")
+    reader = csv.DictReader(io.StringIO(text))
+    idx = contacted_index(cid)
+    leads = load()["leads"].get(cid, {})
+    rows, skipped = [], {"no valid email": 0, "already contacted": 0, "duplicate in file": 0}
+    seen = set()
+    for raw in reader:
+        email = _col(raw, "email", "email_address", "work_email", "valid_email", "person_email").lower()
+        if not EMAIL_RE.match(email):
+            skipped["no valid email"] += 1
+            continue
+        if email in seen:
+            skipped["duplicate in file"] += 1
+            continue
+        seen.add(email)
+        if email in idx["email"]:
+            skipped["already contacted"] += 1
+            continue
+        full = _col(raw, "full_name", "person_full_name", "name")
+        first = _col(raw, "first_name", "person_first_name", "firstname") or split_name(full)[0]
+        last = _col(raw, "last_name", "person_last_name", "lastname") or split_name(full)[1]
+        key = _col(raw, "lead_key")
+        lead = leads.get(key, {})
+        rows.append({"email": email, "first_name": first, "last_name": last,
+                     "full_name": full or f"{first} {last}".strip(),
+                     "company_name": _col(raw, "company_name", "company") or lead.get("company", ""),
+                     "website": _col(raw, "domain", "website", "company_domain") or lead.get("domain", ""),
+                     "lead_key": key})
+    batch = {"id": new_id(), "lane": lane, "file": f.filename, "rows": rows, "skipped": skipped,
+             "created": now(), "pushed": None}
+    data = load()
+    data.setdefault("batches", {}).setdefault(cid, []).insert(0, batch)
+    data["batches"][cid] = data["batches"][cid][:20]
+    save()
+    return jsonify(batch={k: v for k, v in batch.items() if k != "rows"}, ready=len(rows),
+                   preview=rows[:8])
+
+
+@app.get("/api/clients/<cid>/batches")
+def batches(cid):
+    client_or_404(cid)
+    out = []
+    for b in load().get("batches", {}).get(cid, []):
+        out.append({k: v for k, v in b.items() if k != "rows"} | {"ready": len(b["rows"])})
+    return jsonify(batches=out)
+
+
+@app.post("/api/clients/<cid>/push")
+def push(cid):
+    c = client_or_404(cid)
+    bid = (request.get_json(silent=True) or {}).get("batch_id")
+    batch = next((b for b in load().get("batches", {}).get(cid, []) if b["id"] == bid), None)
+    if not batch:
+        return jsonify(error="Upload not found"), 404
+    if batch.get("pushed"):
+        return jsonify(error="This upload was already sent to Instantly"), 409
+    key = c["instantly"].get("api_key") or os.environ.get("INSTANTLY_API_KEY", "")
+    campaign = c["instantly"].get(f"{batch['lane']}_campaign", "")
+    if not key or not campaign:
+        return jsonify(error=f"Add the Instantly API key and the {batch['lane']} campaign ID in this client's settings first"), 400
+    idx = contacted_index(cid)
+    sent, failed, dupes = 0, [], 0
+    done = []
+    for r in batch["rows"]:
+        if r["email"] in idx["email"]:
+            dupes += 1
+            continue
+        try:
+            sources.instantly_add_lead(key, campaign, r)
+            sent += 1
+            idx["email"].add(r["email"])
+            done.append({"email": r["email"], "name": r["full_name"], "company": r["company_name"],
+                         "domain": r["website"]})
+        except sources.SourceError as e:
+            failed.append({"email": r["email"], "error": str(e)[:160]})
+            if len(failed) >= 5 and sent == 0:
+                break  # key or campaign is wrong; stop rather than fail 500 times
+    add_contacted(cid, done, f"Instantly {batch['lane']} campaign")
+    leads = load()["leads"].get(cid, {})
+    for r in batch["rows"]:
+        if r["lead_key"] in leads and any(d["email"] == r["email"] for d in done):
+            leads[r["lead_key"]]["status"] = "contacted"
+    batch["pushed"] = {"date": now(), "sent": sent, "failed": len(failed), "already_there": dupes}
+    save()
+    return jsonify(sent=sent, failed=failed, already_there=dupes)
+
+
+# ------------------------------------------------------------------ find emails and send, inside the app
+
+def _pick(cid, lane, keys, statuses):
+    leads = load()["leads"].get(cid, {})
+    if keys:
+        return [leads[k] for k in keys if k in leads and leads[k]["lane"] == lane]
+    rows = [l for l in leads.values() if l["lane"] == lane and l["status"] in statuses]
+    return sorted(rows, key=lambda l: l.get("score", 0), reverse=True)
+
+
+def do_find_emails(cid, lane, keys):
+    RUNS[cid] = {"running": True, "log": [], "started": now()}
+    lines = RUNS[cid]["log"]
+
+    def log(m):
+        lines.append(f"{time.strftime('%H:%M:%S')} {m}")
+
+    try:
+        rows = _pick(cid, lane, keys, ("new", "exported"))
+        log(f"Finding emails for {len(rows)} {'guests' if lane == 'podcast' else 'companies'} with Anymailfinder")
+        idx = contacted_index(cid)
+
+        def one(l):
+            found = []
+            if lane == "podcast":
+                r = sources.amf_person(l["name"], l.get("domain", ""), l.get("company", ""))
+                if r["email"]:
+                    found.append({**r, "name": l["name"], "title": l.get("title") or r["title"]})
+            else:
+                for cat in (l.get("invite") or ["ceo"])[:5]:
+                    r = sources.amf_decision_maker(cat, l.get("domain", ""), l.get("company", ""))
+                    if r["email"] and all(r["email"] != f["email"] for f in found):
+                        found.append(r)
+            return found
+
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            futs = {l["key"]: pool.submit(one, l) for l in rows}
+        got = skipped = 0
+        for l in rows:
+            try:
+                contacts = futs[l["key"]].result()
+            except sources.SourceError as e:
+                log(f"{l.get('name') or l['company']}: {str(e)[:120]}")
+                if "not set" in str(e):
+                    break
+                continue
+            fresh = [c for c in contacts if c["email"] not in idx["email"]]
+            skipped += len(contacts) - len(fresh)
+            l["contacts"] = fresh
+            l["status"] = "ready" if fresh else "no_email"
+            got += 1 if fresh else 0
+        save()
+        log(f"Done. {got} of {len(rows)} have a verified email and are ready to send"
+            + (f". {skipped} emails were already on the contacted record and were left off" if skipped else ""))
+    except Exception as e:  # noqa: BLE001
+        log(f"Stopped: {e}")
+    finally:
+        RUNS[cid]["running"] = False
+
+
+@app.post("/api/clients/<cid>/find-emails")
+def find_emails(cid):
+    client_or_404(cid)
+    body = request.get_json(silent=True) or {}
+    lane = body.get("lane", "podcast")
+    if RUNS.get(cid, {}).get("running"):
+        return jsonify(error="Something is already running for this client"), 409
+    if not os.environ.get("ANYMAILFINDER_API_KEY"):
+        return jsonify(error="Add ANYMAILFINDER_API_KEY in Render to find emails here"), 400
+    threading.Thread(target=do_find_emails, args=(cid, lane, body.get("keys") or []), daemon=True).start()
+    return jsonify(started=True)
+
+
+@app.post("/api/clients/<cid>/send")
+def send_ready(cid):
+    c = client_or_404(cid)
+    body = request.get_json(silent=True) or {}
+    lane = body.get("lane", "podcast")
+    key = c["instantly"].get("api_key") or os.environ.get("INSTANTLY_API_KEY", "")
+    campaign = c["instantly"].get(f"{lane}_campaign", "")
+    if not key or not campaign:
+        return jsonify(error=f"Add the Instantly API key and the {lane} campaign ID in this client's settings first"), 400
+    rows = _pick(cid, lane, body.get("keys") or [], ("ready",))
+    rows = [l for l in rows if l["status"] == "ready"]
+    idx = contacted_index(cid)
+    sent, failed, already, done = 0, [], 0, []
+    for l in rows:
+        ok_any = False
+        for p in l.get("contacts", []):
+            if p["email"] in idx["email"]:
+                already += 1
+                continue
+            first, last = split_name(p.get("name", ""))
+            try:
+                sources.instantly_add_lead(key, campaign, {"email": p["email"], "first_name": first, "last_name": last,
+                                                           "company_name": l.get("company", ""), "website": l.get("domain", "")})
+            except sources.SourceError as e:
+                failed.append({"email": p["email"], "error": str(e)[:160]})
+                if len(failed) >= 5 and sent == 0:
+                    break
+                continue
+            sent += 1
+            ok_any = True
+            idx["email"].add(p["email"])
+            done.append({"email": p["email"], "name": p.get("name", ""), "company": l.get("company", ""), "domain": l.get("domain", "")})
+        if ok_any or (l.get("contacts") and all(p["email"] in idx["email"] for p in l["contacts"])):
+            l["status"] = "contacted"
+            l["sent"] = now()
+        if len(failed) >= 5 and sent == 0:
+            break
+    add_contacted(cid, done, f"Instantly {lane} campaign")
+    save()
+    return jsonify(sent=sent, failed=failed, already_there=already)
+
+
+# ------------------------------------------------------------------ contacted record
+
+@app.get("/api/clients/<cid>/contacted")
+def contacted(cid):
+    client_or_404(cid)
+    lst = load()["contacted"].get(cid, [])
+    return jsonify(total=len(lst), recent=list(reversed(lst[-200:])))
+
+
+@app.post("/api/clients/<cid>/contacted")
+def add_contacted_route(cid):
+    client_or_404(cid)
+    entries = []
+    if request.files.get("file"):
+        text = request.files["file"].read().decode("utf-8-sig", "replace")
+        for raw in csv.DictReader(io.StringIO(text)):
+            entries.append({"email": _col(raw, "email", "email_address", "work_email"),
+                            "name": _col(raw, "full_name", "name") or " ".join(x for x in [_col(raw, "first_name", "firstname"), _col(raw, "last_name", "lastname")] if x),
+                            "company": _col(raw, "company_name", "company", "companyname"),
+                            "domain": _col(raw, "domain", "website", "company_domain")})
+    else:
+        for line in ((request.get_json(silent=True) or {}).get("text") or "").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if "@" in line:
+                entries.append({"email": line})
+            elif "." in line and " " not in line:
+                entries.append({"domain": line})
+            else:
+                entries.append({"name": line})
+    added = add_contacted(cid, entries, "added by hand")
+    save()
+    return jsonify(added=added, total=len(load()["contacted"].get(cid, [])))
+
+
+@app.post("/api/clients/<cid>/contacted/sync")
+def sync_instantly(cid):
+    c = client_or_404(cid)
+    key = c["instantly"].get("api_key") or os.environ.get("INSTANTLY_API_KEY", "")
+    if not key:
+        return jsonify(error="Add this client's Instantly API key first"), 400
+    total, errors = 0, []
+    for lane in ("podcast", "hiring"):
+        camp = c["instantly"].get(f"{lane}_campaign")
+        if not camp:
+            continue
+        try:
+            got = sources.instantly_list_leads(key, camp)
+        except sources.SourceError as e:
+            errors.append(f"{lane}: {e}")
+            continue
+        total += add_contacted(cid, [{"email": g["email"], "name": f"{g['first_name']} {g['last_name']}".strip(),
+                                      "company": g["company_name"], "domain": g["website"]} for g in got],
+                               f"synced from Instantly {lane} campaign")
+    save()
+    return jsonify(added=total, errors=errors, total=len(load()["contacted"].get(cid, [])))
+
+
+# ------------------------------------------------------------------ pages
+
+@app.get("/healthz")
+def healthz():
+    return "ok"
+
+
+@app.get("/")
+def index():
+    return send_from_directory(app.static_folder, "index.html")
+
+
+if __name__ == "__main__":
+    app.run(port=int(os.environ.get("PORT", 5000)), debug=False)

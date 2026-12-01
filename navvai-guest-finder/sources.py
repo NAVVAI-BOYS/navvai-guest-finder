@@ -1,0 +1,447 @@
+"""Outbound calls: Apple Podcasts, podcast RSS feeds, Apify LinkedIn jobs, Adzuna, optional Claude.
+
+Standard library only. FIXTURE_DIR (tests only) swaps every call for a recorded response.
+"""
+import base64
+import hashlib
+import json
+import os
+import time
+import re
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
+
+UA = "NavvaiGuestFinder/1.0 (+https://navvai.com)"
+FIXTURE_DIR = os.environ.get("FIXTURE_DIR")
+
+
+class SourceError(Exception):
+    pass
+
+
+def _fixture(url):
+    with open(os.path.join(FIXTURE_DIR, "index.json")) as f:
+        index = json.load(f)
+    for row in index:
+        if row["match"] in url:
+            with open(os.path.join(FIXTURE_DIR, row["file"]), "rb") as f:
+                return f.read()
+    raise SourceError(f"no fixture for {url}")
+
+
+def fetch(url, data=None, headers=None, timeout=20):
+    if FIXTURE_DIR:
+        return _fixture(url)
+    h = {"User-Agent": UA}
+    h.update(headers or {})
+    body = None
+    if data is not None:
+        body = json.dumps(data).encode()
+        h.setdefault("Content-Type", "application/json")
+    req = urllib.request.Request(url, data=body, headers=h, method="POST" if body else "GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read()
+    except Exception as e:  # noqa: BLE001
+        raise SourceError(f"{url.split('?')[0]}: {e}") from e
+
+
+def fetch_json(url, data=None, headers=None, timeout=20):
+    return json.loads(fetch(url, data, headers, timeout).decode("utf-8", "replace"))
+
+
+# ---------------------------------------------------------------- podcasts
+
+def search_shows(term, country="us", limit=40):
+    q = urllib.parse.urlencode({"media": "podcast", "term": term, "country": country, "limit": limit})
+    data = fetch_json(f"https://itunes.apple.com/search?{q}")
+    shows = []
+    for r in data.get("results", []):
+        if r.get("feedUrl"):
+            shows.append({
+                "id": str(r.get("collectionId")),
+                "name": r.get("collectionName", ""),
+                "feed": r["feedUrl"],
+                "url": r.get("collectionViewUrl", ""),
+                "genre": r.get("primaryGenreName", ""),
+            })
+    return shows
+
+
+_TAG = re.compile(r"<[^>]+>")
+
+
+def clean_html(s):
+    s = _TAG.sub(" ", s or "")
+    for a, b in [("&amp;", "&"), ("&nbsp;", " "), ("&#39;", "'"), ("&quot;", '"'), ("&rsquo;", "'"), ("&lt;", "<"), ("&gt;", ">")]:
+        s = s.replace(a, b)
+    return " ".join(s.split())
+
+
+def read_feed(feed_url, max_items=60):
+    raw = fetch(feed_url, timeout=25)
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError as e:
+        raise SourceError(f"bad feed {feed_url}: {e}") from e
+    items = []
+    for it in root.iter("item"):
+        title = (it.findtext("title") or "").strip()
+        desc = it.findtext("description") or it.findtext("{http://www.itunes.com/dtds/podcast-1.0.dtd}summary") or ""
+        pub = it.findtext("pubDate")
+        date = None
+        if pub:
+            try:
+                date = parsedate_to_datetime(pub).strftime("%Y-%m-%d")
+            except Exception:  # noqa: BLE001
+                date = None
+        link = it.findtext("link") or ""
+        if not link:
+            enc = it.find("enclosure")
+            link = enc.get("url", "") if enc is not None else ""
+        links = re.findall(r"https?://[^\s\"'<>)]+", desc)
+        guests = []
+        for pe in it.findall("{https://podcastindex.org/namespace/1.0}person"):
+            role = (pe.get("role") or "host").lower()
+            if role == "guest" and (pe.text or "").strip():
+                guests.append({"name": pe.text.strip(), "href": pe.get("href", "")})
+        items.append({"title": title, "desc": clean_html(desc)[:700], "date": date, "link": link, "links": links[:25],
+                      "tagged_guests": guests})
+        if len(items) >= max_items:
+            break
+    return items
+
+
+def podcastindex_shows(term, limit=60):
+    """Free Podcast Index search. Needs PODCASTINDEX_KEY and PODCASTINDEX_SECRET. None if not set."""
+    key, secret = os.environ.get("PODCASTINDEX_KEY"), os.environ.get("PODCASTINDEX_SECRET")
+    if not (key and secret):
+        return None
+    now = str(int(time.time()))
+    auth = hashlib.sha1((key + secret + now).encode()).hexdigest()
+    q = urllib.parse.urlencode({"q": term, "max": limit})
+    data = fetch_json(f"https://api.podcastindex.org/api/1.0/search/byterm?{q}",
+                      headers={"X-Auth-Key": key, "X-Auth-Date": now, "Authorization": auth})
+    out = []
+    for f in data.get("feeds", []):
+        if f.get("url"):
+            out.append({"id": "pi" + str(f.get("itunesId") or f.get("id")), "name": f.get("title", ""), "feed": f["url"],
+                        "url": f.get("link") or f.get("url"), "genre": ""})
+    return out
+
+
+def youtube_episodes(term, days=180, limit=50):
+    """Podcast episodes on YouTube for a topic. Needs YOUTUBE_API_KEY (free daily allowance). None if not set."""
+    key = os.environ.get("YOUTUBE_API_KEY")
+    if not key:
+        return None
+    after = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400))
+    q = urllib.parse.urlencode({"part": "snippet", "type": "video", "q": f"{term} podcast", "maxResults": min(50, limit),
+                                "publishedAfter": after, "relevanceLanguage": "en", "key": key})
+    data = fetch_json(f"https://www.googleapis.com/youtube/v3/search?{q}")
+    out = []
+    for it in data.get("items", []):
+        sn = it.get("snippet", {})
+        vid = (it.get("id") or {}).get("videoId")
+        if not vid:
+            continue
+        out.append({"title": clean_html(sn.get("title", "")), "desc": clean_html(sn.get("description", ""))[:700],
+                    "date": (sn.get("publishedAt") or "")[:10], "link": f"https://www.youtube.com/watch?v={vid}",
+                    "links": [], "tagged_guests": [],
+                    "show": {"id": "yt" + (sn.get("channelId") or vid), "name": sn.get("channelTitle", "YouTube"),
+                             "url": f"https://www.youtube.com/channel/{sn.get('channelId', '')}"}})
+    return out
+
+
+# ---------------------------------------------------------------- jobs
+
+COUNTRY_NAMES = {"us": "United States", "gb": "United Kingdom", "ca": "Canada", "au": "Australia",
+                 "ae": "United Arab Emirates", "ie": "Ireland", "de": "Germany", "nl": "Netherlands"}
+
+
+def _first(d, *keys):
+    for k in keys:
+        v = d.get(k)
+        if v:
+            return v
+    return ""
+
+
+def apify_jobs(keywords, countries, max_per_search=100, max_usd=2.0):
+    token = os.environ.get("APIFY_TOKEN")
+    if not token:
+        return None
+    actor = os.environ.get("APIFY_ACTOR", "om_kh~linkedin-jobs-scraper").replace("/", "~")
+    body = {
+        "keywords": keywords,
+        "locations": [COUNTRY_NAMES.get(c, c) for c in countries],
+        "datePosted": "pastWeek",
+        "maxJobsPerSearch": int(max_per_search),
+        "includeCompany": True,
+        "includeDetails": False,
+        "maxTotalChargeUsd": float(max_usd),
+    }
+    url = f"https://api.apify.com/v2/acts/{actor}/run-sync-get-dataset-items?token={urllib.parse.quote(token)}"
+    items = fetch_json(url, data=body, timeout=300)
+    jobs = []
+    for j in items if isinstance(items, list) else []:
+        jobs.append({
+            "source": "LinkedIn",
+            "title": _first(j, "title", "jobTitle"),
+            "company": _first(j, "companyName", "company"),
+            "website": _first(j, "companyWebsite", "companyDomain"),
+            "linkedin": _first(j, "companyUrl", "companyLinkedinUrl"),
+            "url": _first(j, "jobUrl", "link", "url"),
+            "location": _first(j, "location"),
+            "date": str(_first(j, "postedDate", "postedAt"))[:10],
+            "employees": _first(j, "companyEmployeesCount", "companySize", "employeeCount"),
+            "industry": _first(j, "companyIndustry", "industry", "industries"),
+            "about": _first(j, "companyDescription", "companyAbout"),
+            "hq": _first(j, "companyLocation", "companyHeadquarters", "companyHq"),
+        })
+    return jobs
+
+
+def adzuna_jobs(keywords, countries, per_page=50, max_days=14):
+    app_id, app_key = os.environ.get("ADZUNA_APP_ID"), os.environ.get("ADZUNA_APP_KEY")
+    if not (app_id and app_key):
+        return None
+    jobs = []
+    for c in countries:
+        for kw in keywords:
+            q = urllib.parse.urlencode({"app_id": app_id, "app_key": app_key, "what_phrase": kw,
+                                        "results_per_page": per_page, "max_days_old": max_days,
+                                        "content-type": "application/json"})
+            data = fetch_json(f"https://api.adzuna.com/v1/api/jobs/{c}/search/1?{q}")
+            for j in data.get("results", []):
+                jobs.append({
+                    "source": "Adzuna",
+                    "title": j.get("title", ""),
+                    "company": (j.get("company") or {}).get("display_name", ""),
+                    "website": "", "linkedin": "",
+                    "url": j.get("redirect_url", ""),
+                    "location": (j.get("location") or {}).get("display_name", ""),
+                    "date": (j.get("created") or "")[:10],
+                    "employees": "", "industry": "", "about": "", "hq": "",
+                })
+    return jobs
+
+
+def reed_jobs(keywords, countries, per_kw=100):
+    """UK jobs from Reed (free key). Only runs when gb is one of the countries. None if no key."""
+    key = os.environ.get("REED_API_KEY")
+    if not key or "gb" not in countries:
+        return None
+    auth = "Basic " + base64.b64encode(f"{key}:".encode()).decode()
+    jobs = []
+    for kw in keywords:
+        q = urllib.parse.urlencode({"keywords": kw, "resultsToTake": min(100, per_kw)})
+        data = fetch_json(f"https://www.reed.co.uk/api/1.0/search?{q}", headers={"Authorization": auth})
+        for j in data.get("results", []):
+            jobs.append({"source": "Reed", "title": j.get("jobTitle", ""), "company": j.get("employerName", ""),
+                         "website": "", "linkedin": "", "url": j.get("jobUrl", ""), "location": j.get("locationName", ""),
+                         "date": _uk_date(j.get("date", "")), "employees": "", "industry": "", "about": "", "hq": ""})
+    return jobs
+
+
+def _uk_date(s):
+    m = re.match(r"(\d{2})/(\d{2})/(\d{4})", s or "")
+    return f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else ""
+
+
+def careers_page_jobs(slug):
+    """Open roles straight from a company's own careers page on Greenhouse, Lever or Ashby. Free, no key.
+    slug looks like greenhouse:acme, lever:acme or ashby:acme. A bare name is tried on all three."""
+    kinds = [slug.split(":", 1)] if ":" in slug else [["greenhouse", slug], ["lever", slug], ["ashby", slug]]
+    for kind, name in kinds:
+        name = name.strip()
+        try:
+            if kind == "greenhouse":
+                data = fetch_json(f"https://boards-api.greenhouse.io/v1/boards/{name}/jobs")
+                rows = [{"title": j.get("title", ""), "url": j.get("absolute_url", ""),
+                         "location": (j.get("location") or {}).get("name", ""), "date": (j.get("updated_at") or "")[:10]}
+                        for j in data.get("jobs", [])]
+            elif kind == "lever":
+                data = fetch_json(f"https://api.lever.co/v0/postings/{name}?mode=json")
+                rows = [{"title": j.get("text", ""), "url": j.get("hostedUrl", ""),
+                         "location": (j.get("categories") or {}).get("location", ""),
+                         "date": time.strftime("%Y-%m-%d", time.gmtime((j.get("createdAt") or 0) / 1000))} for j in data]
+            elif kind == "ashby":
+                data = fetch_json(f"https://api.ashbyhq.com/posting-api/job-board/{name}")
+                rows = [{"title": j.get("title", ""), "url": j.get("jobUrl", ""), "location": j.get("location", ""),
+                         "date": (j.get("publishedAt") or "")[:10]} for j in data.get("jobs", [])]
+            else:
+                continue
+        except (SourceError, ValueError, AttributeError):
+            continue
+        company = name.replace("-", " ").title()
+        return [{"source": f"{kind.title()} careers page", "company": company, "website": "", "linkedin": "",
+                 "employees": "", "industry": "", "about": "", "hq": "", **r} for r in rows]
+    return []
+
+
+# ---------------------------------------------------------------- company websites
+
+_META = re.compile(r'<meta[^>]+(?:name|property)=["\'](?:description|og:description)["\'][^>]*content=["\']([^"\']*)', re.I)
+_META2 = re.compile(r'<meta[^>]+content=["\']([^"\']*)["\'][^>]*(?:name|property)=["\'](?:description|og:description)', re.I)
+
+
+def fetch_site(domain):
+    """Homepage of a company: {domain, title, about, text}. Raises SourceError if it cannot be read."""
+    last = None
+    for url in (f"https://{domain}", f"https://www.{domain}"):
+        try:
+            raw = fetch(url, timeout=10).decode("utf-8", "replace")
+        except SourceError as e:
+            last = e
+            continue
+        html = re.sub(r"(?is)<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", raw)
+        t = re.search(r"(?is)<title[^>]*>(.*?)</title>", html)
+        m = _META.search(html) or _META2.search(html)
+        return {"domain": domain, "title": clean_html(t.group(1))[:160] if t else "",
+                "about": clean_html(m.group(1))[:300] if m else "", "text": clean_html(html)[:8000]}
+    raise last or SourceError(domain)
+
+
+# ---------------------------------------------------------------- Instantly (API v2)
+
+INSTANTLY = "https://api.instantly.ai/api/v2"
+
+
+def instantly_add_lead(api_key, campaign_id, lead):
+    """lead: {email, first_name, last_name, company_name, website}. Returns the created lead id."""
+    body = {"campaign": campaign_id, "email": lead["email"],
+            "first_name": lead.get("first_name", ""), "last_name": lead.get("last_name", ""),
+            "company_name": lead.get("company_name", ""), "website": lead.get("website", ""),
+            "skip_if_in_workspace": True}
+    data = fetch_json(f"{INSTANTLY}/leads", data=body, headers={"Authorization": f"Bearer {api_key}"})
+    return data.get("id", "")
+
+
+def instantly_list_leads(api_key, campaign_id, max_pages=50):
+    """Every lead in a campaign: list of {email, first_name, last_name, company_name, website}."""
+    out, cursor = [], None
+    for _ in range(max_pages):
+        body = {"campaign": campaign_id, "limit": 100}
+        if cursor:
+            body["starting_after"] = cursor
+        data = fetch_json(f"{INSTANTLY}/leads/list", data=body, headers={"Authorization": f"Bearer {api_key}"})
+        items = data.get("items", [])
+        for it in items:
+            out.append({k: it.get(k, "") for k in ("email", "first_name", "last_name", "company_name", "website")})
+        cursor = data.get("next_starting_after")
+        if not cursor or not items:
+            break
+    return out
+
+
+# ---------------------------------------------------------------- Anymailfinder (v5.1)
+
+AMF = "https://api.anymailfinder.com/v5.1"
+
+
+def amf_person(full_name, domain="", company=""):
+    key = os.environ.get("ANYMAILFINDER_API_KEY")
+    if not key:
+        raise SourceError("ANYMAILFINDER_API_KEY is not set in Render")
+    body = {"full_name": full_name}
+    if domain:
+        body["domain"] = domain
+    else:
+        body["company_name"] = company
+    d = fetch_json(f"{AMF}/find-email/person", data=body, headers={"Authorization": key}, timeout=180)
+    return _amf_out(d, full_name)
+
+
+def amf_decision_maker(category, domain="", company=""):
+    key = os.environ.get("ANYMAILFINDER_API_KEY")
+    if not key:
+        raise SourceError("ANYMAILFINDER_API_KEY is not set in Render")
+    body = {"decision_maker_category": [category]}
+    if domain:
+        body["domain"] = domain
+    else:
+        body["company_name"] = company
+    d = fetch_json(f"{AMF}/find-email/decision-maker", data=body, headers={"Authorization": key}, timeout=180)
+    return _amf_out(d, "", category)
+
+
+def _amf_out(d, name="", category=""):
+    email = d.get("valid_email") or (d.get("email") if d.get("email_status") == "valid" else "")
+    return {"email": (email or "").lower(), "status": d.get("email_status", ""),
+            "name": d.get("person_full_name") or name, "title": d.get("person_job_title", ""),
+            "linkedin": d.get("person_linkedin_url", ""), "category": category}
+
+
+# ---------------------------------------------------------------- optional Claude guest extraction
+
+def claude_extract(episodes):
+    """episodes: list of {title, desc}. Returns list aligned by index of {name,title,company} or None."""
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key or not episodes:
+        return None
+    model = os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5")
+    lines = [f"{i}. TITLE: {e['title']} | DESC: {e['desc'][:300]}" for i, e in enumerate(episodes)]
+    prompt = ("For each podcast episode below, name the GUEST (not the host) if one is clearly named. "
+              "Return only a JSON array of objects {\"i\": number, \"name\": string, \"title\": string, \"company\": string}. "
+              "Use empty strings when unknown. Skip episodes with no named guest.\n\n" + "\n".join(lines))
+    data = fetch_json("https://api.anthropic.com/v1/messages",
+                      data={"model": model, "max_tokens": 4000, "messages": [{"role": "user", "content": prompt}]},
+                      headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=90)
+    text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+    m = re.search(r"\[.*\]", text, re.S)
+    if not m:
+        return None
+    out = [None] * len(episodes)
+    for row in json.loads(m.group(0)):
+        i = row.get("i")
+        if isinstance(i, int) and 0 <= i < len(episodes) and row.get("name"):
+            out[i] = {"name": row["name"].strip(), "title": (row.get("title") or "").strip(),
+                      "company": (row.get("company") or "").strip()}
+    return out
+
+
+def claude_icp(client_name, site_text, notes):
+    """Draft a podcast guest ICP for a client from its website text and notes."""
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        raise SourceError("ANTHROPIC_API_KEY is not set")
+    model = os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5")
+    prompt = f"""{client_name} runs a B2B podcast to meet its buyers and partners as guests. Draft the ICP for finding guests.
+Return only JSON with these keys:
+"summary": one plain sentence on who they sell to,
+"countries": two letter lowercase country codes they sell into,
+"industries": 8 to 15 lowercase words or short phrases that appear on a buyer's website,
+"titles": 8 to 15 lowercase job titles of the people who buy,
+"podcast_topics": 8 to 10 lowercase podcast topics those buyers would be guests on,
+"hiring_roles": 6 to 10 lowercase job titles a company would hire that this client's product or service replaces or supports,
+"exclude": lowercase words that mark a company as a competitor, agency or not a fit,
+"min_employees": number or 0, "max_employees": number or 0.
+Use plain words, no hyphens.
+
+WEBSITE:
+{site_text[:5000]}
+
+NOTES FROM THE TEAM:
+{notes}"""
+    data = fetch_json("https://api.anthropic.com/v1/messages",
+                      data={"model": model, "max_tokens": 1500, "messages": [{"role": "user", "content": prompt}]},
+                      headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=90)
+    text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+    m = re.search(r"\{.*\}", text, re.S)
+    if not m:
+        raise SourceError("The AI did not return an ICP")
+    raw = json.loads(m.group(0))
+    out = {}
+    for k in ("countries", "industries", "titles", "podcast_topics", "hiring_roles", "exclude"):
+        v = raw.get(k) or []
+        out[k] = [str(x).strip().lower().replace("-", " ") for x in v if str(x).strip()][:20]
+    out["summary"] = str(raw.get("summary", ""))[:400].replace("-", " ")
+    for k in ("min_employees", "max_employees"):
+        try:
+            out[k] = max(0, int(raw.get(k) or 0))
+        except (TypeError, ValueError):
+            out[k] = 0
+    return out

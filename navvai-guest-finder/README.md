@@ -1,0 +1,98 @@
+# Navvai Guest Finder
+
+One site for Navvai and every client. Each client has its own ICP, leads, contacted record and Instantly campaigns.
+
+- **Podcast guests:** people inside the ICP who have been a guest on 2 or more podcasts lately, with the episodes as proof.
+- **Hiring:** companies hiring for a role the client's offer helps with, with the job ads as proof and who to invite (the CEO plus the head of that area).
+- **Find emails and send:** select leads, press Find emails (Anymailfinder, verified only), then Send to Instantly. Exporting a CSV and uploading it back still works if you prefer your own scripts.
+- **Contacted record:** everyone sent, synced from Instantly or added by hand. Nobody in it comes back as a new lead.
+
+Navvai, TradeGauge, Protected Harbor, SitePro and Skyrelis are set up on first boot with a starting ICP. Adding a client with their website drafts and saves their ICP for you (needs `ANTHROPIC_API_KEY`).
+
+## Never the same lead twice
+
+- A person or company already found stays one lead. New runs update it instead of adding it again.
+- The contacted record (everyone sent, synced from Instantly or added by hand) keeps matches out of new results, matched by email, name, company or domain.
+- Before anything goes to Instantly, every email is checked against the record, and Instantly is told to skip anyone already in the workspace.
+- Free extra sources: guest tags inside podcast feeds, Podcast Index, YouTube, Reed and companies' own careers pages on Greenhouse, Lever and Ashby (list them under Companies to watch).
+
+## Deploy on Render
+
+1. Make a new GitHub repo and put **every file from this folder at the repo root**, including `.gitignore` and `render.yaml`. If the files sit inside a subfolder, Render never reads `render.yaml` and no disk is created.
+2. In Render: New, then Blueprint, then pick the repo. It creates one web service on the Starter plan with a 1 GB disk at `/var/data`.
+3. Fill in the environment values below, then deploy.
+4. Open the site and log in with your `ADMIN_KEY`.
+
+If the page shows a yellow storage banner, the disk is missing and a redeploy will wipe leads. Add a disk at `/var/data` under the service's Disks tab.
+
+## Environment values
+
+| Name | Needed | What it is |
+|---|---|---|
+| `ADMIN_KEY` | Yes | The team password for the site. The site refuses to run without it. |
+| `SECRET_KEY` | Auto | Made by Render. Keeps people logged in. |
+| `APIFY_TOKEN` | For hiring | Navvai's own Apify account (Settings, then API and Integrations). Runs the LinkedIn jobs scraper. |
+| `ADZUNA_APP_ID` and `ADZUNA_APP_KEY` | Optional | Free from developer.adzuna.com. A second job source, useful for UK and US. |
+| `INSTANTLY_API_KEY` | Optional | Navvai's Instantly key. Used for any client without its own key. Client keys go in each client's settings. |
+| `ANTHROPIC_API_KEY` | Optional | Lets AI read guest names out of episode titles. Without it, pattern matching is used, which misses guests named in unusual ways. |
+| `ANYMAILFINDER_API_KEY` | For emails | Lets the app find verified emails itself (Find emails button). Only verified emails come back. |
+| `PODCASTINDEX_KEY` and `PODCASTINDEX_SECRET` | Optional | Free from api.podcastindex.org. More shows than Apple alone. |
+| `YOUTUBE_API_KEY` | Optional | Free from Google Cloud (YouTube Data API v3). Adds podcast episodes posted on YouTube. About 100 searches a day free. |
+| `REED_API_KEY` | Optional | Free from reed.co.uk/developers. UK job ads, used when a client's countries include gb. |
+| `APIFY_ACTOR` | Optional | Defaults to `om_kh~linkedin-jobs-scraper`. Change only if you swap scrapers. |
+| `AUTO_RUNS` | Optional | `1` by default. Set to `0` to stop the once a day runs. |
+
+The hiring lane needs at least one job source. The podcast lane needs nothing, because Apple Podcasts search and podcast feeds are free.
+
+## Running cost
+
+- Render Starter plus the 1 GB disk.
+- Apify: pay per job ad returned. Each client has a spend cap per run in its settings, $2 by default.
+- Adzuna, Apple Podcasts and podcast feeds: free.
+- AI guest reading, if switched on: a small charge per run on your Anthropic account.
+
+## Adding a client
+
+1. Press Add client, name it.
+2. Under ICP and settings, fill in podcast topics, job titles to keep, roles they are hiring for, words that rule a lead out, countries and their hosts' names.
+3. Add their Instantly API key and the two campaign IDs (one for podcast guests, one for hiring).
+4. On the Contacted tab, press Pull everyone from this client's Instantly campaigns so past contacts never resurface.
+5. Run.
+
+## ICP score out of 10
+
+Every lead's company website is read (free) and scored against that client's ICP. Leads under 7 are left out. Each client can raise the floor to 8 or 9.
+
+| Part | Points | What earns them |
+|---|---|---|
+| Industry | 2.5 | The site or LinkedIn industry mentions the client's industry words |
+| Seniority | 2.0 | The guest's title is one the client wants. Hiring leads always score this, because we invite the CEO |
+| Company size | 1.5 | Staff count inside the range set. Unknown size gets 0.7 |
+| Sells big deals to businesses | 2.0 | Book a demo, talk to sales, enterprise, sells to businesses. Consumer shops score 0 |
+| Country | 1.0 | Based in one of the client's countries |
+| Reason to reach out | 1.0 | On 3 or more shows, or 2 or more open roles |
+
+Any word from the "rule a lead out" list caps the score at 2. The reasons for every score show under "Why" on each lead.
+
+## Export file shapes
+
+- **Podcast guests:** `full_name, first_name, last_name, company_name, domain, title, shows, proof, lead_key`. The domain is often blank because podcasts name the company, not its website. Your email finder can search by name plus company name.
+- **Hiring:** `company_name, domain, decision_maker_category, hiring_for, proof, lead_key`. One row per person to find (`ceo`, plus `marketing`, `sales` and so on), ready for a decision maker search.
+
+Keep the `lead_key` column through your email finder if you can. The upload then marks the right leads as contacted.
+
+## Files
+
+- `app.py`: the site and API
+- `lanes.py`: podcast guest and hiring logic
+- `sources.py`: Apple Podcasts, feeds, Apify, Adzuna, Instantly, optional AI
+- `store.py`: storage on the Render disk
+- `static/index.html`: the page
+
+## First live run: what to check
+
+This was tested end to end against recorded sample responses, not the live services. On the first real run, check:
+
+- The Hiring lane log shows LinkedIn jobs pulled. If Apify returns an error about input fields, the scraper may have changed its inputs. The log will say so.
+- Send one small upload to a test Instantly campaign before a full file.
+- Guest names look right. If many are missed, switch on `ANTHROPIC_API_KEY`.
