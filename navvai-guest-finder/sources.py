@@ -8,6 +8,7 @@ import json
 import os
 import time
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -335,6 +336,55 @@ def instantly_list_leads(api_key, campaign_id, max_pages=50):
         if not cursor or not items:
             break
     return out
+
+
+# ---------------------------------------------------------------- Prospeo (first in the email waterfall)
+
+class ProspeoStop(SourceError):
+    """Prospeo cannot be used for the rest of this run (no credits, bad key, rate limit)."""
+
+
+def prospeo_person(full_name, domain="", company=""):
+    """Verified email by name and company. Charged only when an email is found. Returns the same shape as _amf_out."""
+    key = os.environ.get("PROSPEO_API_KEY")
+    if not key:
+        return None
+    data = {"full_name": full_name}
+    if domain:
+        data["company_website"] = domain
+    if company:
+        data["company_name"] = company
+    body = {"only_verified_email": True, "data": data}
+    url = "https://api.prospeo.io/enrich-person"
+    if FIXTURE_DIR:
+        d = json.loads(_fixture(url).decode())
+    else:
+        req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                     headers={"X-KEY": key, "Content-Type": "application/json", "User-Agent": UA})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                d = json.loads(r.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as e:
+            try:
+                d = json.loads(e.read().decode("utf-8", "replace"))
+            except Exception:  # noqa: BLE001
+                raise SourceError(f"Prospeo HTTP {e.code}") from e
+            if e.code == 429:
+                raise ProspeoStop("Prospeo rate limit hit") from e
+        except Exception as e:  # noqa: BLE001
+            raise SourceError(f"Prospeo: {e}") from e
+    if d.get("error"):
+        code = d.get("error_code", "")
+        if code in ("NO_MATCH", "INVALID_DATAPOINTS"):
+            return {"email": "", "status": "not_found", "name": full_name, "title": "", "linkedin": "", "category": ""}
+        if code in ("INSUFFICIENT_CREDITS", "INVALID_API_KEY"):
+            raise ProspeoStop(f"Prospeo: {code.replace('_', ' ').lower()}")
+        raise SourceError(f"Prospeo: {code or 'error'}")
+    person = d.get("person") or {}
+    em = person.get("email") or {}
+    email = em.get("email", "") if (em.get("status") or "").upper() == "VERIFIED" else ""
+    return {"email": email.lower(), "status": (em.get("status") or "").lower(), "name": person.get("full_name") or full_name,
+            "title": person.get("current_job_title", ""), "linkedin": person.get("linkedin_url", ""), "category": ""}
 
 
 # ---------------------------------------------------------------- Anymailfinder (v5.1)

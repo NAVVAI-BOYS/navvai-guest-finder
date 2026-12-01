@@ -99,6 +99,7 @@ main{max-width:1240px;width:100%;margin:0 auto;padding:18px 24px 60px}
 .lead .facts a{font-weight:700}
 .lead .because{font-size:13px;margin-top:6px}
 .lead .people{margin-top:8px;display:flex;gap:6px;flex-wrap:wrap}
+.person .via{font-style:normal;opacity:.7;margin-left:4px}
 .person{font-size:12px;background:#EEF6FF;color:#1D4E89;border-radius:8px;padding:4px 8px}
 .scorebox{text-align:right}
 .score b{font-size:30px;font-weight:900;line-height:1}
@@ -547,7 +548,7 @@ function renderLeads() {
     const because = isP
       ? `Found because: guest on ${l.shows} shows${ev ? `, latest <a href="${esc(ev.url)}" target="_blank" rel="noopener">${esc(ev.label.split(":")[0])}</a>` : ""}`
       : `Found because: hiring ${esc(l.hiring_for)}${ev ? ` (<a href="${esc(ev.url)}" target="_blank" rel="noopener">job ad</a>)` : ""}${l.open_roles > 1 ? `, ${l.open_roles} roles open` : ""}`;
-    const people = (l.contacts || []).map(p => `<span class="person">${esc(p.name || p.category)}${p.title ? ", " + esc(p.title) : ""} · ${esc(p.email)}</span>`).join("");
+    const people = (l.contacts || []).map(p => `<span class="person">${esc(p.name || p.category)}${p.title ? ", " + esc(p.title) : ""} · ${esc(p.email)}${p.provider ? ` <i class="via">via ${esc(p.provider)}</i>` : ""}</span>`).join("");
     const why = (l.score_reasons || []).map(r => `<li><b>${r.points.toFixed(1)}</b>/${r.max.toFixed(1)} ${esc(r.label)}: <span class="mut">${esc(r.note)}</span></li>`).join("");
     return `<div class="lead ${S.sel.has(l.key) ? "sel" : ""}">
       <input type="checkbox" data-key="${esc(l.key)}" ${S.sel.has(l.key) ? "checked" : ""} aria-label="Select">

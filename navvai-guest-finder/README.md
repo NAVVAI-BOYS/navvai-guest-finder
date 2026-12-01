@@ -35,6 +35,7 @@ If the page shows a yellow storage banner, the disk is missing and a redeploy wi
 | `ADZUNA_APP_ID` and `ADZUNA_APP_KEY` | Optional | Free from developer.adzuna.com. A second job source, useful for UK and US. |
 | `INSTANTLY_API_KEY` | Optional | Navvai's Instantly key. Used for any client without its own key. Client keys go in each client's settings. |
 | `ANTHROPIC_API_KEY` | Optional | Lets AI read guest names out of episode titles. Without it, pattern matching is used, which misses guests named in unusual ways. |
+| `PROSPEO_API_KEY` | Optional | Cheaper first try for podcast guest emails. Only charged when it finds a verified email. Anyone it misses goes to Anymailfinder. |
 | `ANYMAILFINDER_API_KEY` | For emails | Lets the app find verified emails itself (Find emails button). Only verified emails come back. |
 | `PODCASTINDEX_KEY` and `PODCASTINDEX_SECRET` | Optional | Free from api.podcastindex.org. More shows than Apple alone. |
 | `YOUTUBE_API_KEY` | Optional | Free from Google Cloud (YouTube Data API v3). Adds podcast episodes posted on YouTube. About 100 searches a day free. |

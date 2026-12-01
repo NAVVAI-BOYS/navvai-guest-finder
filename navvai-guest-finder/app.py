@@ -265,7 +265,8 @@ def state():
                             "podcastindex": bool(os.environ.get("PODCASTINDEX_KEY") and os.environ.get("PODCASTINDEX_SECRET")),
                             "youtube": bool(os.environ.get("YOUTUBE_API_KEY")),
                             "reed": bool(os.environ.get("REED_API_KEY")),
-                            "emails": bool(os.environ.get("ANYMAILFINDER_API_KEY")),
+                            "emails": bool(os.environ.get("ANYMAILFINDER_API_KEY") or os.environ.get("PROSPEO_API_KEY")),
+                            "prospeo": bool(os.environ.get("PROSPEO_API_KEY")),
                             "apple": True})
 
 
@@ -744,18 +745,38 @@ def do_find_emails(cid, lane, keys):
 
     try:
         rows = _pick(cid, lane, keys, ("new", "exported"))
-        log(f"Finding emails for {len(rows)} {'guests' if lane == 'podcast' else 'companies'} with Anymailfinder")
+        use_prospeo = lane == "podcast" and bool(os.environ.get("PROSPEO_API_KEY"))
+        has_amf = bool(os.environ.get("ANYMAILFINDER_API_KEY"))
+        log(f"Finding emails for {len(rows)} {'guests' if lane == 'podcast' else 'companies'} with "
+            + ("Prospeo first, then Anymailfinder for any it misses" if use_prospeo and has_amf else
+               "Prospeo" if use_prospeo else "Anymailfinder"))
         idx = contacted_index(cid)
+        tally = {"Prospeo": 0, "Anymailfinder": 0}
+        stop = {"prospeo": None}
 
         def one(l):
             found = []
             if lane == "podcast":
-                r = sources.amf_person(l["name"], l.get("domain", ""), l.get("company", ""))
-                if r["email"]:
+                r = None
+                if use_prospeo and not stop["prospeo"]:
+                    try:
+                        r = sources.prospeo_person(l["name"], l.get("domain", ""), l.get("company", ""))
+                    except sources.ProspeoStop as e:
+                        stop["prospeo"] = str(e)
+                        r = None
+                    except sources.SourceError:
+                        r = None
+                    if r and r["email"]:
+                        r["provider"] = "Prospeo"
+                if (not r or not r["email"]) and has_amf:
+                    r = sources.amf_person(l["name"], l.get("domain", ""), l.get("company", ""))
+                    r["provider"] = "Anymailfinder"
+                if r and r["email"]:
                     found.append({**r, "name": l["name"], "title": l.get("title") or r["title"]})
             else:
                 for cat in (l.get("invite") or ["ceo"])[:5]:
                     r = sources.amf_decision_maker(cat, l.get("domain", ""), l.get("company", ""))
+                    r["provider"] = "Anymailfinder"
                     if r["email"] and all(r["email"] != f["email"] for f in found):
                         found.append(r)
             return found
@@ -772,12 +793,18 @@ def do_find_emails(cid, lane, keys):
                 if "not set" in str(e):
                     break
                 continue
+            for c in contacts:
+                tally[c.get("provider", "Anymailfinder")] = tally.get(c.get("provider", "Anymailfinder"), 0) + 1
             fresh = [c for c in contacts if c["email"] not in idx["email"]]
             skipped += len(contacts) - len(fresh)
             l["contacts"] = fresh
             l["status"] = "ready" if fresh else "no_email"
             got += 1 if fresh else 0
         save()
+        if stop["prospeo"]:
+            log(f"{stop['prospeo']}, so Anymailfinder was used for the rest")
+        if use_prospeo:
+            log(f"Emails found: {tally.get('Prospeo', 0)} by Prospeo, {tally.get('Anymailfinder', 0)} by Anymailfinder")
         log(f"Done. {got} of {len(rows)} have a verified email and are ready to send"
             + (f". {skipped} emails were already on the contacted record and were left off" if skipped else ""))
     except Exception as e:  # noqa: BLE001
@@ -793,7 +820,7 @@ def find_emails(cid):
     lane = body.get("lane", "podcast")
     if RUNS.get(cid, {}).get("running"):
         return jsonify(error="Something is already running for this client"), 409
-    if not os.environ.get("ANYMAILFINDER_API_KEY"):
+    if not os.environ.get("ANYMAILFINDER_API_KEY") and not (lane == "podcast" and os.environ.get("PROSPEO_API_KEY")):
         return jsonify(error="Add ANYMAILFINDER_API_KEY in Render to find emails here"), 400
     threading.Thread(target=do_find_emails, args=(cid, lane, body.get("keys") or []), daemon=True).start()
     return jsonify(started=True)
