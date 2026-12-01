@@ -19,6 +19,10 @@ import sources
 import store
 from store import load, new_id, norm, norm_company, norm_domain, now, save
 
+# accept the LeadRadar style key name too
+if os.environ.get("AMF_API_KEY") and not os.environ.get("ANYMAILFINDER_API_KEY"):
+    os.environ["ANYMAILFINDER_API_KEY"] = os.environ["AMF_API_KEY"]
+
 app = Flask(__name__, static_folder="static", static_url_path="/static")
 app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(16)
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
@@ -903,6 +907,7 @@ def do_find_emails(cid, lane, keys):
         idx = contacted_index(cid)
         tally = {"Prospeo": 0, "Anymailfinder": 0}
         stop = {"prospeo": None}
+        busy = {"n": 0}
 
         def amf(fn, *a):
             try:
@@ -924,7 +929,8 @@ def do_find_emails(cid, lane, keys):
                         stop["prospeo"] = str(e)
                         alerts.check("Prospeo", e) or alerts.raise_alert("Prospeo", str(e).replace("Prospeo: ", ""))
                         r = None
-                    except sources.SourceError:
+                    except sources.SourceError as e:
+                        busy["n"] += 1 if "busy" in str(e) else 0
                         r = None
                     if r and r["email"]:
                         r["provider"] = "Prospeo"
@@ -969,6 +975,8 @@ def do_find_emails(cid, lane, keys):
             l["status"] = "ready" if fresh else "no_email"
             got += 1 if fresh else 0
         save()
+        if busy["n"]:
+            log(f"Prospeo was busy for {busy['n']} {'lead' if busy['n'] == 1 else 'leads'} even after waiting, so Anymailfinder looked those up")
         if stop["prospeo"]:
             log(f"{stop['prospeo']}, so Anymailfinder was used for the rest")
         if stop.get("amf"):

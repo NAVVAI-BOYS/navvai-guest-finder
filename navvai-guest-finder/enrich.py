@@ -105,6 +105,47 @@ def size_points(employees, icp):
     return 15, f"{employees} staff, inside your range" if (lo or hi) else f"{employees} staff"
 
 
+def ai_size_points(n, icp):
+    lo, hi = int(icp.get("min_employees") or 0), int(icp.get("max_employees") or 0)
+    if lo or hi:
+        if (lo and n < lo) or (hi and n > hi):
+            return 0, f"About {n} staff (estimate), outside the range you set"
+        return 15, f"About {n} staff (estimate), inside your range"
+    if 20 <= n <= 2000:
+        return 15, f"About {n} staff (estimate)"
+    if n > 2000:
+        return 8, f"About {n:,} staff (estimate), large and harder to reach the top"
+    return (10 if n >= 10 else 4), f"About {n} staff (estimate), small"
+
+
+def judge(leads, sites, icp, log):
+    """Batch AI read of each company against the ICP, 10 per call. Skipped quietly with no AI key."""
+    todo = [(l, s) for l, s in zip(leads, sites) if s or l.get("about")]
+    if not todo:
+        return
+    batches = [todo[i:i + 10] for i in range(0, len(todo), 10)]
+
+    def run(batch):
+        comps = [{"person": l.get("name", ""), "title": l.get("title", ""), "company": l.get("company", ""),
+                  "domain": (s or {}).get("domain") or l.get("domain", ""),
+                  "text": " ".join(filter(None, [(s or {}).get("title"), (s or {}).get("about"), (s or {}).get("text"),
+                                                  l.get("about")]))} for l, s in batch]
+        try:
+            return batch, sources.claude_judge(icp.get("summary", ""), icp.get("titles") or [], comps)
+        except sources.SourceError:
+            return batch, []
+
+    done = 0
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for batch, got in pool.map(run, batches):
+            if got is None:
+                return
+            for (l, _), j in zip(batch, got):
+                l["ai"] = j
+                done += 1
+    log(f"AI read {done} of {len(leads)} company websites against the ICP")
+
+
 def score(lead, icp, site):
     text = " ".join([site["title"], site["about"], site["text"]]) if site else ""
     blob = " ".join([text, lead.get("industry", ""), lead.get("about", ""), lead.get("company", ""), lead.get("title", "")])
@@ -118,7 +159,7 @@ def score(lead, icp, site):
     if not icp.get("industries"):
         add("Industry", 12, 25, "No industry words set")
     elif ind:
-        add("Industry", 25 if len(ind) > 1 else 18, 25, "Mentions " + ", ".join(ind[:3]))
+        add("Industry", 25 if len(ind) >= 3 else 20 if len(ind) == 2 else 14, 25, "Mentions " + ", ".join(ind[:3]))
     else:
         add("Industry", 0, 25, "None of your industry words found" + ("" if site else ", and the website could not be read"))
 
@@ -136,12 +177,21 @@ def score(lead, icp, site):
         add("Seniority", 20, 20, "We invite the CEO and the head of " + (lead.get("invite") or ["ceo", "the area"])[-1])
 
     # 3 company size
-    pts, note = size_points(lead.get("employees"), icp)
+    ai = lead.get("ai") or {}
+    if not lead.get("employees") and ai.get("employees"):
+        pts, note = ai_size_points(ai["employees"], icp)
+    else:
+        pts, note = size_points(lead.get("employees"), icp)
     add("Company size", pts, 15, note)
 
     # 4 sells big deals to businesses
     b2b, big, cons = _has(text, B2B), _has(text, BIG_DEAL), _has(text, CONSUMER)
-    if not site:
+    if ai.get("deal"):
+        pts = {"large": 20, "medium": 12, "small": 5, "consumer": 0}[ai["deal"]]
+        add("Sells big deals to businesses", pts, 20, {"large": "Big business deals to senior buyers",
+            "medium": "Mid sized business deals", "small": "Small or self serve business sales",
+            "consumer": "Sells to the public"}[ai["deal"]] + " (AI read of the website)")
+    elif not site:
         add("Sells big deals to businesses", 6, 20, "Website not found, so this is unchecked")
     elif cons and not big:
         add("Sells big deals to businesses", 0, 20, "Looks consumer facing: " + ", ".join(cons[:2]))
@@ -182,15 +232,21 @@ def score(lead, icp, site):
         parts = ([f"guest on {n} {'show' if n == 1 else 'shows'} lately"] if n else []) + \
                 ([f"speaking at {e} {'event' if e == 1 else 'events'}"] if e else [])
         strong = n >= 3 or e >= 2 or (n and e)
-        add("Reason to reach out", 10 if strong else (7 if e else 6), 10, " and ".join(parts).capitalize() or "Seen once")
+        pts = 10 if strong else 7 if e or n == 2 else 4
+        add("Reason to reach out", pts, 10, " and ".join(parts).capitalize() or "Seen once")
     else:
         n = lead.get("open_roles", 0)
         add("Reason to reach out", 10 if n >= 2 else 6, 10, f"{n} open role{'s' if n != 1 else ''} in this area")
 
     # points above are out of 100 for easy weighting; the lead is scored out of 10
-    for r in reasons:
-        r["points"], r["max"] = round(r["points"] / 10, 1), round(r["max"] / 10, 1)
-    total = round(sum(r["points"] for r in reasons), 1)
+    if "fit" in ai:
+        # rules give 100, the AI's read of fit against the ICP summary gives 100; the score is 60/40
+        for x in reasons:
+            x["points"], x["max"] = x["points"] * 0.6, x["max"] * 0.6
+        add("Matches the ICP", ai["fit"] * 4, 40, (ai.get("note") or "AI read of the website") + f" (AI: {ai['fit']:g}/10)")
+    for x in reasons:
+        x["points"], x["max"] = round(x["points"] / 10, 1), round(x["max"] / 10, 1)
+    total = round(sum(x["points"] for x in reasons), 1)
     ex = _word_hits(blob, icp.get("exclude") or [])
     if ex:
         total = min(total, 2.0)
@@ -211,6 +267,7 @@ def enrich(leads, icp, log):
         return
     with ThreadPoolExecutor(max_workers=8) as pool:
         sites = list(pool.map(lambda l: _safe_site(l), leads))
+    judge(leads, sites, icp, log)
     read = 0
     for lead, site in zip(leads, sites):
         if site:
@@ -220,6 +277,7 @@ def enrich(leads, icp, log):
         lead["what_they_do"] = what_they_do(lead, site)
         lead["score"], lead["band"], lead["score_reasons"] = score(lead, icp, site)
         lead.pop("site_links", None)
+        lead.pop("ai", None)
     log(f"Read {read} of {len(leads)} company websites and scored each lead against the ICP")
 
 

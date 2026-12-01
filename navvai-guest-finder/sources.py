@@ -400,6 +400,9 @@ class ProspeoStop(SourceError):
     """Prospeo cannot be used for the rest of this run (no credits, bad key, rate limit)."""
 
 
+PROSPEO_GATE = __import__("threading").BoundedSemaphore(int(os.environ.get("PROSPEO_AT_ONCE", "2")))
+
+
 def prospeo_person(full_name, domain="", company=""):
     """Verified email by name and company. Charged only when an email is found. Returns the same shape as _amf_out."""
     key = os.environ.get("PROSPEO_API_KEY")
@@ -415,20 +418,31 @@ def prospeo_person(full_name, domain="", company=""):
     if FIXTURE_DIR:
         d = json.loads(_fixture(url).decode())
     else:
-        req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
-                                     headers={"X-KEY": key, "Content-Type": "application/json", "User-Agent": UA})
-        try:
-            with urllib.request.urlopen(req, timeout=60) as r:
-                d = json.loads(r.read().decode("utf-8", "replace"))
-        except urllib.error.HTTPError as e:
+        d = None
+        for wait in (2, 5, 10, 20, None):  # a rate limit means slow down, not stop: wait and try again
+            req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                         headers={"X-KEY": key, "Content-Type": "application/json", "User-Agent": UA})
             try:
-                d = json.loads(e.read().decode("utf-8", "replace"))
-            except Exception:  # noqa: BLE001
-                raise SourceError(f"Prospeo HTTP {e.code}") from e
-            if e.code == 429:
-                raise ProspeoStop("Prospeo rate limit hit") from e
-        except Exception as e:  # noqa: BLE001
-            raise SourceError(f"Prospeo: {e}") from e
+                with PROSPEO_GATE, urllib.request.urlopen(req, timeout=60) as r:
+                    d = json.loads(r.read().decode("utf-8", "replace"))
+                break
+            except urllib.error.HTTPError as e:
+                if e.code == 429:
+                    if wait is None:
+                        raise SourceError("Prospeo busy (rate limit)") from e
+                    try:
+                        wait = max(wait, int(e.headers.get("Retry-After") or 0))
+                    except ValueError:
+                        pass
+                    time.sleep(wait)
+                    continue
+                try:
+                    d = json.loads(e.read().decode("utf-8", "replace"))
+                except Exception:  # noqa: BLE001
+                    raise SourceError(f"Prospeo HTTP {e.code}") from e
+                break
+            except Exception as e:  # noqa: BLE001
+                raise SourceError(f"Prospeo: {e}") from e
     if d.get("error"):
         code = d.get("error_code", "")
         if code in ("NO_MATCH", "INVALID_DATAPOINTS"):
@@ -602,3 +616,54 @@ def page_text(url):
     raw = fetch(url, timeout=15).decode("utf-8", "replace")
     raw = re.sub(r"(?is)<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", raw)
     return clean_html(raw)
+
+
+def claude_judge(icp_summary, titles, companies):
+    """One AI read of up to 10 companies against the client's ICP. Returns a list in the same order:
+    {"employees": int or 0, "deal": "large|medium|small|consumer", "fit": 0 to 10, "note": short reason}."""
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        return None
+    model = os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5")
+    blocks = []
+    for i, c in enumerate(companies):
+        blocks.append(f"[{i}] {c['person']} | {c['title']} | {c['company']} | {c['domain']}\n{c['text'][:1200]}")
+    prompt = f"""We look for podcast guests who are buyers for this client.
+CLIENT'S IDEAL BUYER: {icp_summary}
+TITLES THEY WANT: {", ".join(titles[:15])}
+
+For each company below, judge from its website text only. Be strict and use the whole 0 to 10 range.
+Return only a JSON array, one object per company in order, with keys:
+"employees": your best estimate of staff numbers as a whole number (0 if no idea),
+"deal": "large" if it sells to businesses with deals likely $50k+ a year or a long sales cycle to senior buyers,
+        "medium" for mid sized business deals, "small" for self serve or low price business tools, "consumer" if it sells to the public,
+"fit": 0 to 10, how well this person and company match the client's ideal buyer,
+"note": under 15 words on why, plain words.
+
+{chr(10).join(blocks)}"""
+    data = fetch_json("https://api.anthropic.com/v1/messages",
+                      data={"model": model, "max_tokens": 1500, "messages": [{"role": "user", "content": prompt}]},
+                      headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=90)
+    text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+    m = re.search(r"\[.*\]", text, re.S)
+    if not m:
+        return []
+    try:
+        rows = json.loads(m.group(0))
+    except ValueError:
+        return []
+    out = []
+    for r in rows[:len(companies)]:
+        r = r if isinstance(r, dict) else {}
+        try:
+            emp = int(float(r.get("employees") or 0))
+        except (TypeError, ValueError):
+            emp = 0
+        try:
+            fit = max(0.0, min(10.0, float(r.get("fit") or 0)))
+        except (TypeError, ValueError):
+            fit = 0.0
+        deal = str(r.get("deal") or "").lower()
+        out.append({"employees": emp, "deal": deal if deal in ("large", "medium", "small", "consumer") else "",
+                    "fit": fit, "note": str(r.get("note") or "")[:140]})
+    return out
