@@ -136,3 +136,11 @@ Podcast guests and speakers:
 
 Hiring companies: Anymailfinder finds the CEO and the head of the area (there is no name to guess from).
 Set GUESS_EMAILS=0 in Render to switch the pattern check off.
+
+## Written invite emails
+
+* ICP and settings, Invite emails: show name, sender, optional guest list line, the ask
+* Write emails (on the lead list) drafts one email per person from what was found: the episode, talk or job ad, and what the company does. House structure, no links, no dashes, first name only
+* Each draft shows on its lead card to read and edit before sending
+* Set "Send the written emails" to Yes, and set step 1 of the Instantly campaign to subject {{subject}} and body {{email_body}}
+* With that on, leads without a written email are held back, so nobody gets a blank email

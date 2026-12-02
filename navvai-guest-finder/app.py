@@ -43,6 +43,18 @@ BLANK_ICP = {
     "max_jobs_per_search": 100, "max_usd": 2, "host_names": [], "auto_daily": False, "weekly_goal_podcast": 500, "weekly_goal_hiring": 500, "max_search_usd": 20, "watch_companies": [],
     "target_podcast": 100, "target_hiring": 100, "min_score": 7, "event_topics": [],
     "event_months": 6,
+    "invite_show": "", "invite_sender": "", "invite_guests": "", "invite_ask": "Open to a quick call next week?",
+    "custom_emails": False,
+}
+
+# what each seeded client's invites say, filled in once for clients saved before this existed
+INVITE_DEFAULTS = {
+    "navvai": {"invite_show": "The Navvai Shift", "invite_sender": "Darnel Green"},
+    "tradegauge": {"invite_show": "The Add-Back", "invite_sender": "Darnel Green",
+                   "invite_guests": "Recent guests include senior leaders from JPMorgan Chase, Quilter and EisnerAmper, "
+                                    "and the channel has passed 120,000 views."},
+    "protected harbor": {"invite_show": "The Infrastructure Edge"},
+    "skyrelis": {"invite_show": "The Agent Control Room"},
 }
 
 SEEDS = [
@@ -148,15 +160,32 @@ def loosen_existing():
     save()
 
 
+def add_invite_defaults():
+    data = load()
+    if data.get("invite_v") == 1:
+        return
+    for c in data["clients"].values():
+        for k, v in BLANK_ICP.items():
+            if k.startswith("invite_") or k == "custom_emails":
+                c["icp"].setdefault(k, v)
+        for k, v in INVITE_DEFAULTS.get(c["name"].strip().lower(), {}).items():
+            if not c["icp"].get(k):
+                c["icp"][k] = v
+    data["invite_v"] = 1
+    save()
+
+
 def seed():
     data = load()
     if data["clients"]:
         loosen_existing()
+        add_invite_defaults()
         return
     for s in SEEDS:
         cid = new_id()
         icp = copy.deepcopy(BLANK_ICP)
         icp.update(s["icp"])
+        icp.update(INVITE_DEFAULTS.get(s["name"].lower(), {}))
         data["clients"][cid] = {"id": cid, "name": s["name"], "icp": icp, "created": now(),
                                 "instantly": {"api_key": "", "podcast_campaign": "", "hiring_campaign": ""},
                                 "last_run": ""}
@@ -369,6 +398,11 @@ def update_client(cid):
         c["icp"]["summary"] = str(icp["summary"])[:600]
     if "auto_daily" in icp:
         c["icp"]["auto_daily"] = bool(icp["auto_daily"])
+    if "custom_emails" in icp:
+        c["icp"]["custom_emails"] = bool(icp["custom_emails"])
+    for f in ("invite_show", "invite_sender", "invite_guests", "invite_ask"):
+        if f in icp:
+            c["icp"][f] = str(icp[f]).strip()[:400]
     inst = body.get("instantly") or {}
     for f in ("podcast_campaign", "hiring_campaign"):
         if f in inst:
@@ -1024,6 +1058,108 @@ def find_emails(cid):
     return jsonify(started=True)
 
 
+def invite_facts(c, l, p):
+    """Everything the writer may use for one person. Only what we found, so nothing gets invented."""
+    icp = c["icp"]
+    first, _ = split_name(p.get("name", "") or l.get("name", ""))
+    ev = l.get("evidence") or []
+    if l["lane"] == "hiring":
+        found = f"{l.get('company')} is hiring a {l.get('hiring_for')}" + (f" ({l.get('open_roles')} roles open)" if (l.get("open_roles") or 0) > 1 else "")
+    else:
+        found = "; ".join(f"{e.get('label')}" + (f" ({e.get('date')})" if e.get("date") else "") for e in ev[:3])
+        kinds = [k for k, n in (("podcast guest", l.get("shows")), ("event speaker", l.get("events"))) if n]
+        found = ("Seen as " + " and ".join(kinds) + ": " if kinds else "") + found
+    return {
+        "show": icp.get("invite_show"), "sender": icp.get("invite_sender"),
+        "guest line": icp.get("invite_guests"), "ask": icp.get("invite_ask") or "Open to a quick call next week?",
+        "first_name": first, "their title": p.get("title") or l.get("title"), "their company": l.get("company"),
+        "what the company does": l.get("what_they_do") or (l.get("about") or "")[:300],
+        "why we found them": found,
+        "who the show is for": icp.get("summary"),
+    }
+
+
+def plural_s(n, word):
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
+def do_write_emails(cid, lane, keys):
+    RUNS[cid] = {"running": True, "log": [], "started": now()}
+    lines = RUNS[cid]["log"]
+
+    def log(m):
+        lines.append(f"{time.strftime('%H:%M:%S')} {m}")
+
+    try:
+        c = load()["clients"][cid]
+        # writing is harmless, so sent leads can be drafted too, to preview the wording
+        rows = [l for l in _pick(cid, lane, keys, ("ready",)) if l.get("contacts") and l["status"] in ("ready", "contacted")]
+        jobs = [(l, p) for l in rows for p in l["contacts"] if keys or not p.get("draft")]
+        log(f"Writing {plural_s(len(jobs), 'email')} for {c['icp'].get('invite_show')} in "
+            f"{c['icp'].get('invite_sender')}'s voice")
+
+        def one(job):
+            return job, sources.claude_write_invite(invite_facts(c, job[0], job[1]))
+
+        from concurrent.futures import ThreadPoolExecutor
+        done = failed = 0
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for f in [pool.submit(one, j) for j in jobs]:
+                try:
+                    (l, p), d = f.result()
+                except sources.SourceError as e:
+                    failed += 1
+                    if alerts.check("Anthropic", e):
+                        log("The Anthropic account is out of credit, so writing stopped")
+                        break
+                    continue
+                if d is None:
+                    log("Add ANTHROPIC_API_KEY in Render to write emails")
+                    break
+                p["draft"] = {**d, "written": now()}
+                done += 1
+        save()
+        log(f"Done. {plural_s(done, 'email')} written" + (f", {failed} failed, try those again" if failed else "")
+            + ". Read them on each lead card before sending")
+    except Exception as e:  # noqa: BLE001
+        log(f"Stopped: {e}")
+    finally:
+        RUNS[cid]["running"] = False
+
+
+@app.post("/api/clients/<cid>/write-emails")
+def write_emails(cid):
+    c = client_or_404(cid)
+    body = request.get_json(silent=True) or {}
+    if RUNS.get(cid, {}).get("running"):
+        return jsonify(error="Something is already running for this client"), 409
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        return jsonify(error="Add ANTHROPIC_API_KEY in Render to write emails"), 400
+    if not c["icp"].get("invite_show") or not c["icp"].get("invite_sender"):
+        return jsonify(error="Add the show name and the sender's name in ICP and settings, under Invite emails"), 400
+    threading.Thread(target=do_write_emails, args=(cid, body.get("lane", "podcast"), body.get("keys") or []), daemon=True).start()
+    return jsonify(started=True)
+
+
+@app.post("/api/clients/<cid>/draft")
+def save_draft(cid):
+    client_or_404(cid)
+    body = request.get_json(silent=True) or {}
+    l = load()["leads"].get(cid, {}).get(body.get("key", ""))
+    if not l:
+        return jsonify(error="Lead not found"), 404
+    for p in l.get("contacts", []):
+        if p["email"] == body.get("email"):
+            subject = sources.clean_invite(str(body.get("subject", "")))
+            text = sources.clean_invite(str(body.get("body", "")), body=True)
+            if not subject or not text:
+                return jsonify(error="The subject and the email both need something in them"), 400
+            p["draft"] = {"subject": subject, "body": text, "written": now(), "edited": True}
+            save()
+            return jsonify(ok=True, draft=p["draft"])
+    return jsonify(error="That email is not on this lead"), 404
+
+
 @app.post("/api/clients/<cid>/send")
 def send_ready(cid):
     c = client_or_404(cid)
@@ -1035,6 +1171,15 @@ def send_ready(cid):
         return jsonify(error=f"Add the Instantly API key and the {lane} campaign ID in this client's settings first"), 400
     rows = _pick(cid, lane, body.get("keys") or [], ("ready",))
     rows = [l for l in rows if l["status"] == "ready"]
+    custom = bool(c["icp"].get("custom_emails"))
+    unwritten = []
+    if custom:
+        # the campaign template is just {{subject}} and {{email_body}}, so a lead with no written email would go out blank
+        unwritten = [l for l in rows if any(not p.get("draft") for p in l.get("contacts", []))]
+        rows = [l for l in rows if l not in unwritten]
+        if not rows:
+            return jsonify(error="Write the emails first. This client sends a written email per person, "
+                                 "and none of the selected leads has one yet"), 400
     idx = contacted_index(cid)
     sent, failed, already, done = 0, [], 0, []
     for l in rows:
@@ -1044,9 +1189,14 @@ def send_ready(cid):
                 already += 1
                 continue
             first, last = split_name(p.get("name", ""))
+            extra = {}
+            if custom:
+                extra = {"custom_variables": {"subject": p["draft"]["subject"],
+                                              "email_body": sources.invite_html(p["draft"]["body"])}}
             try:
                 sources.instantly_add_lead(key, campaign, {"email": p["email"], "first_name": first, "last_name": last,
-                                                           "company_name": l.get("company", ""), "website": l.get("domain", "")})
+                                                           "company_name": l.get("company", ""), "website": l.get("domain", ""),
+                                                           **extra})
             except sources.SourceError as e:
                 failed.append({"email": p["email"], "error": str(e)[:160]})
                 if alerts.check("Instantly", e):
@@ -1065,7 +1215,7 @@ def send_ready(cid):
             break
     add_contacted(cid, done, f"Instantly {lane} campaign")
     save()
-    return jsonify(sent=sent, failed=failed, already_there=already)
+    return jsonify(sent=sent, failed=failed, already_there=already, not_written=len(unwritten))
 
 
 # ------------------------------------------------------------------ contacted record

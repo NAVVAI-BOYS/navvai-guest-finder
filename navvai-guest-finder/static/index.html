@@ -157,6 +157,10 @@ textarea{min-height:96px;resize:vertical}
  .lanes,.grid2,.grid4,.targets{grid-template-columns:1fr}.nav{margin-left:0;width:100%}
  .lead{grid-template-columns:24px minmax(0,1fr)}.scorebox{grid-column:2;text-align:left}details{grid-column:1/3}.why{columns:1}
 }
+  details.draft{margin-top:8px;border:1px solid var(--line, #e5e7eb);border-radius:8px;padding:6px 10px;background:#fafafa}
+  details.draft summary{cursor:pointer;font-size:14px}
+  details.draft .d-subj{width:100%;margin:8px 0 6px;font-weight:600}
+  details.draft .d-body{width:100%;font-family:inherit;font-size:14px;line-height:1.5}
 </style>
 </head>
 <body>
@@ -219,6 +223,7 @@ textarea{min-height:96px;resize:vertical}
       <button class="btn ghost small" id="skipBtn">Skip</button>
       <button class="btn ghost small" id="exportBtn">Export CSV</button>
       <button class="btn dark small" id="findBtn">Find emails</button>
+      <button class="btn dark small" id="writeBtn">Write emails</button>
       <button class="btn small" id="sendBtn">Send to Instantly</button>
     </div>
     <div class="leads" id="leads"></div>
@@ -320,6 +325,18 @@ textarea{min-height:96px;resize:vertical}
         <div><label class="f">Run every day</label><select id="s_auto_daily"><option value="0">No, only when I press run</option><option value="1">Yes, once a day</option></select></div>
         <div><label class="f">Weekly goal: podcast guests and speakers <small>new people a week; each daily run finds a seventh and catches up if behind</small></label><input id="s_weekly_goal_podcast" type="number" min="0" step="50"></div>
         <div><label class="f">Weekly goal: hiring companies <small>0 means use the amount above each day</small></label><input id="s_weekly_goal_hiring" type="number" min="0" step="50"></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Invite emails</h2>
+      <p class="sub">Each person gets their own email, written from what we found about them and following your podcast invite structure. You read and edit each one on its lead card before it is sent.</p>
+      <div class="grid2">
+        <div><label class="f">Show name</label><input id="s_invite_show" placeholder="The Navvai Shift"></div>
+        <div><label class="f">Sent from <small>the name at the bottom of the email</small></label><input id="s_invite_sender" placeholder="Darnel Green"></div>
+        <div><label class="f">Guest list line <small>optional, used exactly as written</small></label><textarea id="s_invite_guests" style="min-height:60px" placeholder="Recent guests include senior leaders from JPMorgan Chase, Quilter and EisnerAmper, and the channel has passed 120,000 views."></textarea></div>
+        <div><label class="f">The ask</label><input id="s_invite_ask" placeholder="Open to a quick call next week?"></div>
+        <div><label class="f">Send the written emails</label><select id="s_custom_emails"><option value="0">No, my campaign has its own wording</option><option value="1">Yes, my campaign uses {{subject}} and {{email_body}}</option></select></div>
+        <div class="mut" style="font-size:13px;align-self:end">When this is Yes, set step 1 of the Instantly campaign to subject <b>{{subject}}</b> and body <b>{{email_body}}</b>, nothing else. Leads without a written email are held back so nobody gets a blank one.</div>
       </div>
     </div>
     <div class="card">
@@ -494,7 +511,7 @@ function selectLane(lane) {
 // ---------------------------------------------------------------- runs
 function setRunning(on) {
   $$("[data-run]").forEach(b => b.disabled = on);
-  $("#findBtn").disabled = on; $("#sendBtn").disabled = on;
+  $("#findBtn").disabled = on; $("#sendBtn").disabled = on; $("#writeBtn").disabled = on;
 }
 $$("[data-run]").forEach(b => b.onclick = async () => {
   const lane = b.dataset.run;
@@ -564,6 +581,10 @@ function renderLeads() {
       ? `Found because: ${why1}${ev ? `, latest <a href="${esc(ev.url)}" target="_blank" rel="noopener">${esc(ev.label.split(": ")[0])}</a>` : ""}`
       : `Found because: hiring ${esc(l.hiring_for)}${ev ? ` (<a href="${esc(ev.url)}" target="_blank" rel="noopener">job ad</a>)` : ""}${l.open_roles > 1 ? `, ${l.open_roles} roles open` : ""}`;
     const people = (l.contacts || []).map(p => `<span class="person">${esc(p.name || p.category)}${p.title ? ", " + esc(p.title) : ""} · ${esc(p.email)}${p.provider ? ` <i class="via">via ${esc(p.provider)}</i>` : ""}</span>`).join("");
+    const drafts = (l.contacts || []).filter(p => p.draft).map(p => `<details class="draft"><summary>Email to ${esc((p.name || p.category || p.email).split(" ")[0])}: ${esc(p.draft.subject)}${p.draft.edited ? ` <i class="via">edited</i>` : ""}</summary>
+        <input class="d-subj" value="${esc(p.draft.subject)}" aria-label="Subject">
+        <textarea class="d-body" rows="9" aria-label="Email">${esc(p.draft.body)}</textarea>
+        <button class="btn ghost small" data-save-draft="${esc(l.key)}" data-email="${esc(p.email)}">Save changes</button></details>`).join("");
     const why = (l.score_reasons || []).map(r => `<li><b>${r.points.toFixed(1)}</b>/${r.max.toFixed(1)} ${esc(r.label)}: <span class="mut">${esc(r.note)}</span></li>`).join("");
     return `<div class="lead ${S.sel.has(l.key) ? "sel" : ""}">
       <input type="checkbox" data-key="${esc(l.key)}" ${S.sel.has(l.key) ? "checked" : ""} aria-label="Select">
@@ -573,6 +594,7 @@ function renderLeads() {
         <div class="facts">${facts}</div>
         <div class="because">${because}</div>
         ${people ? `<div class="people">${people}</div>` : ""}
+        ${drafts}
       </div>
       <div class="scorebox ${sc === null ? "" : band(sc)}">
         ${sc === null ? `<span class="mut">Not scored yet</span>` : `<div class="score"><b>${sc.toFixed(1)}</b><span>/10</span></div><span class="band">${esc(l.band)}</span>`}
@@ -581,6 +603,14 @@ function renderLeads() {
       ${why ? `<details><summary>Why ${sc.toFixed(1)}</summary><ul class="why">${why}</ul></details>` : ""}
     </div>`;
   }).join("");
+  $$("#leads [data-save-draft]").forEach(b => b.onclick = async () => {
+    const box = b.closest("details");
+    try {
+      await api(`/api/clients/${S.cid}/draft`, {method: "POST", json: {key: b.dataset.saveDraft, email: b.dataset.email,
+        subject: box.querySelector(".d-subj").value, body: box.querySelector(".d-body").value}});
+      toast("Email saved"); loadLeads();
+    } catch (e) { toast(e.message); }
+  });
   $$("#leads input[data-key]").forEach(cb => cb.onchange = () => { cb.checked ? S.sel.add(cb.dataset.key) : S.sel.delete(cb.dataset.key); renderLeads(); });
 }
 $("#selAll").onchange = e => { S.sel = e.target.checked ? new Set(S.leads.map(l => l.key)) : new Set(); renderLeads(); };
@@ -597,11 +627,17 @@ $("#findBtn").onclick = async () => {
     S.sel = new Set(); startPoll("Finding emails");
   } catch (e) { toast(e.message); }
 };
+$("#writeBtn").onclick = async () => {
+  try {
+    await api(`/api/clients/${S.cid}/write-emails`, {method: "POST", json: {lane: S.lane, keys: [...S.sel]}});
+    S.sel = new Set(); startPoll("Writing emails");
+  } catch (e) { toast(e.message); }
+};
 $("#sendBtn").onclick = async () => {
   const btn = $("#sendBtn"); btn.disabled = true;
   try {
     const r = await api(`/api/clients/${S.cid}/send`, {method: "POST", json: {lane: S.lane, keys: [...S.sel]}});
-    toast(`${plural(r.sent, "person", "people")} sent to Instantly` + (r.already_there ? `, ${r.already_there} already contacted` : "") + (r.failed.length ? `, ${r.failed.length} failed: ${r.failed[0].error}` : ""));
+    toast(`${plural(r.sent, "person", "people")} sent to Instantly` + (r.already_there ? `, ${r.already_there} already contacted` : "") + (r.failed.length ? `, ${r.failed.length} failed: ${r.failed[0].error}` : "") + (r.not_written ? `. ${plural(r.not_written, "lead")} held back with no written email yet` : ""));
     S.sel = new Set(); await loadState(true); loadLeads();
   } catch (e) { toast(e.message); }
   btn.disabled = false;
@@ -672,6 +708,7 @@ $("#syncBtn").onclick = async () => {
 };
 
 // ---------------------------------------------------------------- settings
+const INVITE = ["invite_show", "invite_sender", "invite_guests", "invite_ask"];
 const LISTS = ["podcast_topics", "titles", "industries", "hiring_roles", "watch_companies", "event_topics", "exclude", "exclude_hiring", "countries", "host_names"];
 const NUMS = ["max_search_usd", "weekly_goal_podcast", "weekly_goal_hiring", "target_podcast", "target_hiring", "event_months", "min_score", "min_shows", "lookback_days", "max_shows", "max_jobs_per_search", "min_employees", "max_employees", "max_usd"];
 function fillSettings() {
@@ -680,6 +717,8 @@ function fillSettings() {
   LISTS.forEach(f => $("#s_" + f).value = (c.icp[f] || []).join("\n"));
   NUMS.forEach(f => $("#s_" + f).value = String(c.icp[f] ?? (f.startsWith("target_") ? 100 : f === "min_score" ? 7 : f === "event_months" ? 6 : f === "max_search_usd" ? 20 : f.startsWith("weekly_goal_") ? 500 : "")));
   $("#s_auto_daily").value = c.icp.auto_daily ? "1" : "0";
+  INVITE.forEach(f => $("#s_" + f).value = c.icp[f] || (f === "invite_ask" ? "Open to a quick call next week?" : ""));
+  $("#s_custom_emails").value = c.icp.custom_emails ? "1" : "0";
   if (S.spend) $("#spendLine").textContent = `This month, all clients: about $${S.spend.spent.toFixed(2)} of the $${S.spend.cap} budget`;
   $("#s_key").value = ""; $("#keyHint").textContent = c.instantly.key_hint ? `set (${c.instantly.key_hint})` : "not set";
   $("#s_podcast_campaign").value = c.instantly.podcast_campaign; $("#s_hiring_campaign").value = c.instantly.hiring_campaign;
@@ -698,7 +737,8 @@ $("#pfBtn").onclick = async () => {
   btn.disabled = false;
 };
 $("#saveBtn").onclick = async () => {
-  const icp = {summary: $("#s_summary").value, auto_daily: $("#s_auto_daily").value === "1"};
+  const icp = {summary: $("#s_summary").value, auto_daily: $("#s_auto_daily").value === "1", custom_emails: $("#s_custom_emails").value === "1"};
+  INVITE.forEach(f => icp[f] = $("#s_" + f).value);
   LISTS.forEach(f => icp[f] = $("#s_" + f).value);
   NUMS.forEach(f => icp[f] = $("#s_" + f).value);
   const instantly = {podcast_campaign: $("#s_podcast_campaign").value, hiring_campaign: $("#s_hiring_campaign").value};

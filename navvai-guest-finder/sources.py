@@ -368,11 +368,14 @@ INSTANTLY = "https://api.instantly.ai/api/v2"
 
 
 def instantly_add_lead(api_key, campaign_id, lead):
-    """lead: {email, first_name, last_name, company_name, website}. Returns the created lead id."""
+    """lead: {email, first_name, last_name, company_name, website, custom_variables}. Returns the created lead id.
+    custom_variables carries the written email ({"subject", "email_body"}) that the campaign template drops in."""
     body = {"campaign": campaign_id, "email": lead["email"],
             "first_name": lead.get("first_name", ""), "last_name": lead.get("last_name", ""),
             "company_name": lead.get("company_name", ""), "website": lead.get("website", ""),
             "skip_if_in_workspace": True}
+    if lead.get("custom_variables"):
+        body["custom_variables"] = lead["custom_variables"]
     data = fetch_json(f"{INSTANTLY}/leads", data=body, headers={"Authorization": f"Bearer {api_key}"})
     return data.get("id", "")
 
@@ -710,3 +713,63 @@ def verify_guesses(people, log=None):
         if len(good) == 1:
             out[key] = good[0]
     return out
+
+
+# ------------------------------------------------------------ writing each person's invite
+
+INVITE_RULES = """Write a cold email inviting this person onto a podcast. Follow this structure exactly, nothing added:
+1. Subject: "A podcast invite + " then a few words naming the specific thing you are referencing (their episode, talk or the role they are hiring for). Under 9 words.
+2. "Hi {first}," on its own line.
+3. One line inviting them onto the show, named. Make it feel personal and selective, never salesy.
+4. The hook: one or two sentences that show you actually looked. Use only the facts given below: the episode, show, event, talk or job ad, and what their company does. Name the specific thing. Never invent a fact, a quote, a number or an opinion they did not give.
+5. If a guest line is given, one sentence: we keep the guest list small and pick each guest ourselves, then the guest line exactly as given. If no guest line is given, skip this step.
+6. "We'd love to hear your story:" then two or three specific angles that fit them, from the facts given.
+7. The ask, exactly as given.
+8. The sender's name on its own line.
+
+Hard rules: plain everyday words, short sentences, under 120 words in the body. No links. No hyphens, en dashes or em dashes anywhere. No buzzwords. Never use the phrases "stood out", "caught my eye", "I hope this finds you well", "reach out", "synergy" or "leverage". Use their first name only, never their company name in a merge field. No sign off line like "Best" or "Thanks", only the sender's name."""
+
+
+def claude_write_invite(facts):
+    """facts: dict of everything known about the person and the show. Returns {"subject", "body"}."""
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        return None
+    model = os.environ.get("ANTHROPIC_WRITER_MODEL", os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5"))
+    lines = "\n".join(f"{k}: {v}" for k, v in facts.items() if v)
+    prompt = (INVITE_RULES.replace("{first}", facts.get("first_name") or "there") + "\n\nFACTS\n" + lines +
+              '\n\nReturn only JSON: {"subject": "...", "body": "..."} with line breaks in the body as \\n.')
+    data = fetch_json("https://api.anthropic.com/v1/messages",
+                      data={"model": model, "max_tokens": 800, "messages": [{"role": "user", "content": prompt}]},
+                      headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=90)
+    text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+    m = re.search(r"\{.*\}", text, re.S)
+    if not m:
+        raise SourceError("The writer did not return an email")
+    try:
+        out = json.loads(m.group(0))
+    except ValueError as e:
+        raise SourceError("The writer returned something unreadable") from e
+    subject, body = clean_invite(str(out.get("subject", ""))), clean_invite(str(out.get("body", "")), body=True)
+    if not subject or not body:
+        raise SourceError("The writer returned an empty email")
+    return {"subject": subject, "body": body}
+
+
+def clean_invite(t, body=False):
+    """House rules the model might slip on: no dashes, no links, tidy spacing."""
+    t = t.replace("\u2014", ", ").replace("\u2013", " to ").replace(" - ", ", ")
+    t = re.sub(r"(?<=\w)-(?=\w)", " ", t)
+    t = re.sub(r"https?://\S+|www\.\S+", "", t)
+    t = re.sub(r"[ \t]+", " ", t)
+    t = re.sub(r" ,", ",", t)
+    if body:
+        t = re.sub(r"\n{3,}", "\n\n", t)
+    return t.strip()
+
+
+def invite_html(body):
+    """The body as simple HTML for Instantly: a paragraph per block, line breaks kept."""
+    import html as _h
+    blocks = [b for b in body.split("\n\n") if b.strip()]
+    return "".join("<p>" + _h.escape(b.strip()).replace("\n", "<br>") + "</p>" for b in blocks)
