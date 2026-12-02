@@ -729,28 +729,47 @@ Rules: plain everyday words, short. No links. No hyphens, en dashes or em dashes
 
 
 def claude_write_parts(facts):
-    """The AI written parts of one invite: {"topic", "personal_line", "angles"}. None without an AI key."""
+    """The AI written parts of one invite: {"topic", "personal_line", "angles"}. None without an AI key.
+    Tries twice, and says what came back if it still is not usable, so a failure can be diagnosed."""
     key = os.environ.get("ANTHROPIC_API_KEY")
     if not key:
         return None
     model = os.environ.get("ANTHROPIC_WRITER_MODEL", os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5"))
     lines = "\n".join(f"{k}: {v}" for k, v in facts.items() if v)
-    data = fetch_json("https://api.anthropic.com/v1/messages",
-                      data={"model": model, "max_tokens": 500,
-                            "messages": [{"role": "user", "content": PARTS_RULES + "\n\nFACTS\n" + lines}]},
-                      headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=90)
-    text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+    ask = (PARTS_RULES + "\n\nIf the facts are thin, still write all three from their title and company. "
+           "Always answer, never ask for more information.\n\nFACTS\n" + lines +
+           '\n\nReply with the JSON object only, starting with { and ending with }.')
+    last = ""
+    for attempt in range(2):
+        data = fetch_json("https://api.anthropic.com/v1/messages",
+                          data={"model": model, "max_tokens": 1000, "messages": [{"role": "user", "content": ask}]},
+                          headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=90)
+        text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+        last = text or f"(no text, stop reason {data.get('stop_reason')})"
+        parts = _parse_parts(text)
+        if parts:
+            return parts
+    raise SourceError("The writer did not return the personal lines. It said: " + last.strip()[:200])
+
+
+def _parse_parts(text):
+    """Pull topic, personal_line and angles out of the reply, JSON first, then labelled lines."""
+    text = re.sub(r"```(?:json)?", "", text or "")
     m = re.search(r"\{.*\}", text, re.S)
-    if not m:
-        raise SourceError("The writer did not return the personal lines")
-    try:
-        out = json.loads(m.group(0))
-    except ValueError as e:
-        raise SourceError("The writer returned something unreadable") from e
+    out = {}
+    if m:
+        try:
+            out = json.loads(m.group(0))
+        except ValueError:
+            out = {}
+    if not isinstance(out, dict) or not out.get("personal_line"):
+        out = {}
+        for k in ("topic", "personal_line", "angles"):
+            mm = re.search(rf'"?{k}"?\s*[:=]\s*"?(.+?)"?\s*(?:,\s*)?(?:\n|$)', text, re.I)
+            if mm:
+                out[k] = mm.group(1).strip().strip('"')
     parts = {k: clean_invite(str(out.get(k, ""))) for k in ("topic", "personal_line", "angles")}
-    if not parts["personal_line"]:
-        raise SourceError("The writer returned an empty personal line")
-    return parts
+    return parts if parts["personal_line"] else None
 
 
 def fill_template(template, values):
