@@ -722,7 +722,7 @@ Use only the facts below. Never invent a fact, a quote, a number or an opinion t
 
 Return only JSON with these keys:
 "topic": 2 to 7 words naming the specific thing you are referencing, for the subject line "A podcast invite + <topic>". For example "your Enterprise Thought Leadership episode", "your talk at SaaStr", "your head of sales hire".
-"personal_line": one or two sentences that show we actually looked. Name the episode and show, the event and talk, or the role they are hiring for, and tie it to what their company does. Written as the host, first person plural is fine.
+"personal_line": one or two sentences that make them feel picked: something specific from their own experience (a past company, a move they made, something they built or said) and why that is exactly why we want them on the show. Use their background facts first. Only if there are none, use the episode, talk or what their company does. Written as the host, first person plural is fine. Warm and genuine, never gushing.
 "angles": two or three things we would love them to talk about, as one short phrase list joined with commas and "and", fitting their work. No full stop at the end.
 
 Rules: plain everyday words, short. No links. No hyphens, en dashes or em dashes. No buzzwords. Never use "stood out", "caught my eye", "reach out", "leverage" or "synergy". Never use their company name in the topic."""
@@ -770,6 +770,34 @@ def _parse_parts(text):
                 out[k] = mm.group(1).strip().strip('"')
     parts = {k: clean_invite(str(out.get(k, ""))) for k in ("topic", "personal_line", "angles")}
     return parts if parts["personal_line"] else None
+
+
+def claude_research_person(name, title, company, domain=""):
+    """A quick web read on one person: up to five short, checkable facts about their career and work.
+    Only facts tied to this person at this company, so a namesake never gets mixed in. Returns a list of strings."""
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key or not name:
+        return []
+    model = os.environ.get("ANTHROPIC_SEARCH_MODEL", os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5"))
+    prompt = f"""Search the web for {name}, {title or "a leader"} at {company or domain}{f" ({domain})" if domain else ""}.
+Look for their LinkedIn summary, company bio, interviews, talks and articles.
+Return only a JSON array of up to five short facts about their career and work: past companies and roles, things they built or led,
+milestones, awards, a view they are known for. Plain words, one fact per string, no dashes.
+Only include a fact if the source is clearly about this same person at this company. If unsure, leave it out. If nothing, return []."""
+    data = fetch_json("https://api.anthropic.com/v1/messages",
+                      data={"model": model, "max_tokens": 1200,
+                            "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}],
+                            "messages": [{"role": "user", "content": prompt}]},
+                      headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=120)
+    text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+    m = re.search(r"\[.*\]", text, re.S)
+    if not m:
+        return []
+    try:
+        rows = json.loads(m.group(0))
+    except ValueError:
+        return []
+    return [clean_invite(str(x))[:200] for x in rows if isinstance(x, str) and x.strip()][:5]
 
 
 def fill_template(template, values):

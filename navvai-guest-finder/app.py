@@ -44,7 +44,7 @@ BLANK_ICP = {
     "target_podcast": 100, "target_hiring": 100, "min_score": 7, "event_topics": [],
     "event_months": 6,
     "invite_show": "", "invite_sender": "", "invite_guests": "", "invite_ask": "Open to a quick call next week?",
-    "custom_emails": False, "invite_subject": "A podcast invite + {topic}", "invite_template": "",
+    "custom_emails": False, "research_people": True, "invite_subject": "A podcast invite + {topic}", "invite_template": "",
 }
 
 # the fixed part of every invite; the AI only fills {personal_line}, {angles} and {topic}
@@ -428,6 +428,8 @@ def update_client(cid):
         c["icp"]["auto_daily"] = bool(icp["auto_daily"])
     if "custom_emails" in icp:
         c["icp"]["custom_emails"] = bool(icp["custom_emails"])
+    if "research_people" in icp:
+        c["icp"]["research_people"] = bool(icp["research_people"])
     for f in ("invite_show", "invite_sender", "invite_guests", "invite_ask", "invite_subject"):
         if f in icp:
             c["icp"][f] = str(icp[f]).strip()[:400]
@@ -1093,8 +1095,12 @@ def invite_facts(c, l, p):
     icp = c["icp"]
     first, _ = split_name(p.get("name", "") or l.get("name", ""))
     ev = l.get("evidence") or []
+    avoid = ""
     if l["lane"] == "hiring":
-        found = f"{l.get('company')} is hiring a {l.get('hiring_for')}" + (f" ({l.get('open_roles')} roles open)" if (l.get("open_roles") or 0) > 1 else "")
+        # we found them through a job ad, but the email must never say so: the hook is the company and their role
+        found = "; ".join(x for x in (l.get("industry"), l.get("hq") and f"based in {l.get('hq')}") if x)
+        avoid = ("hiring, recruiting, job ads, open roles, vacancies, growing the team, or how we found them. "
+                 "Base the personal line on what the company does and the person's role instead")
     else:
         found = "; ".join(f"{e.get('label')}" + (f" ({e.get('date')})" if e.get("date") else "") for e in ev[:3])
         kinds = [k for k, n in (("podcast guest", l.get("shows")), ("event speaker", l.get("events"))) if n]
@@ -1106,12 +1112,27 @@ def invite_facts(c, l, p):
         "what the company does": l.get("what_they_do") or (l.get("about") or "")[:300],
         "why we found them": found,
         "who the show is for": icp.get("summary"),
+        "never mention": avoid,
     }
+
+
+RESEARCH_COST = 0.05  # rough dollars for one person's web read, counted in the monthly search budget
 
 
 def build_invite(icp, l, p, subject_t=None, body_t=None):
     """The host's fixed template with the AI written personal parts dropped in. Returns {"subject", "body"} or None."""
     facts = invite_facts({"icp": icp}, l, p)
+    if icp.get("research_people", True):
+        name = p.get("name") or l.get("name")
+        bg = p.get("background")
+        if bg is None:
+            try:
+                bg = sources.claude_research_person(name, p.get("title") or l.get("title"), l.get("company"), l.get("domain"))
+            except sources.SourceError:
+                bg = []
+            p["background"] = bg  # kept, so a rewrite or preview does not pay for the same research twice
+            Wallet().add(RESEARCH_COST)
+        facts["their background"] = "; ".join(bg)
     parts = sources.claude_write_parts(facts)
     if parts is None:
         return None
@@ -1140,8 +1161,9 @@ def preview_email(cid):
         d = build_invite(icp, l, p, body.get("invite_subject"), body.get("invite_template"))
     except sources.SourceError as e:
         return jsonify(error=str(e)), 502
+    save()
     return jsonify(lead=(p.get("name") or l.get("name") or "") + (f", {l.get('company')}" if l.get("company") else ""),
-                   subject=d["subject"], body=d["body"])
+                   subject=d["subject"], body=d["body"], background=p.get("background") or [])
 
 
 def plural_s(n, word):
