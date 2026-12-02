@@ -337,7 +337,7 @@ textarea{min-height:96px;resize:vertical}
       <label class="f">Subject</label><input id="s_invite_subject" placeholder="A podcast invite + {topic}">
       <label class="f">Email</label><textarea id="s_invite_template" rows="16" style="font-family:inherit;line-height:1.5"></textarea>
       <p class="mut" style="font-size:13px;margin:6px 0 10px">Tags you can use. <b>{first_name}</b> their first name. <b>{show}</b> and <b>{sender}</b> from above. Written per person by the AI: <b>{topic}</b> a few words naming their episode, talk or the role they are hiring for. <b>{personal_line}</b> one or two sentences on their experience and why we want them on the show. <b>{angles}</b> two or three things we would love them to talk about.</p>
-      <div class="toolbar"><button class="btn dark small" id="pvBtn">Preview with a real lead</button><button class="btn ghost small" id="pvNext" style="display:none">Try another lead</button><span class="mut" id="pvMsg"></span></div>
+      <div class="toolbar"><button class="btn dark small" id="pvBtn">Preview a podcast guest or speaker</button><button class="btn dark small" id="pvHire">Preview a hiring company</button><button class="btn ghost small" id="pvNext" style="display:none">Try another lead</button><span class="mut" id="pvMsg"></span></div>
       <div id="pvBox" style="display:none;border:1px solid #e5e7eb;border-radius:8px;padding:12px 14px;margin:10px 0;background:#fafafa;white-space:pre-wrap;font-size:14px;line-height:1.55"></div>
       <div class="grid2">
         <div><label class="f">Research each person first <small>a quick web read of their background, about 5 cents each</small></label><select id="s_research_people"><option value="1">Yes, so the email speaks to their experience</option><option value="0">No, use only what the finder found</option></select></div>
@@ -746,19 +746,21 @@ $("#pfBtn").onclick = async () => {
   btn.disabled = false;
 };
 S.pvN = 0;
-async function preview(next) {
+async function preview(next, lane) {
+  if (lane) S.pvLane = lane;
   S.pvN = next ? S.pvN + 1 : 0;
-  $("#pvMsg").textContent = "Writing the personal bits for one lead"; $("#pvBtn").disabled = true;
+  $("#pvMsg").textContent = "Researching the person and writing the personal bits"; $("#pvBtn").disabled = true; $("#pvHire").disabled = true;
   try {
-    const r = await api(`/api/clients/${S.cid}/preview-email`, {method: "POST", json: {n: S.pvN, lane: "podcast",
+    const r = await api(`/api/clients/${S.cid}/preview-email`, {method: "POST", json: {n: S.pvN, lane: S.pvLane || "podcast",
       invite_show: $("#s_invite_show").value, invite_sender: $("#s_invite_sender").value,
       invite_subject: $("#s_invite_subject").value, invite_template: $("#s_invite_template").value}});
-    $("#pvBox").innerHTML = `<div class="mut" style="font-size:12px;margin-bottom:6px">Preview for ${esc(r.lead)}. Not saved, nothing sent.</div><b>Subject: ${esc(r.subject)}</b>\n\n${esc(r.body)}` + (r.background && r.background.length ? `<div class="mut" style="font-size:12px;margin-top:10px;white-space:normal"><b>What we found about them:</b> ${r.background.map(esc).join(" · ")}</div>` : "");
+    $("#pvBox").innerHTML = `<div class="mut" style="font-size:12px;margin-bottom:6px">${S.pvLane === "hiring" ? "Hiring company" : "Podcast guest or speaker"} preview for ${esc(r.lead)}. Not saved, nothing sent.</div><b>Subject: ${esc(r.subject)}</b>\n\n${esc(r.body)}` + (r.background && r.background.length ? `<div class="mut" style="font-size:12px;margin-top:10px;white-space:normal"><b>What we found about them:</b> ${r.background.map(esc).join(" · ")}</div>` : "");
     $("#pvBox").style.display = "block"; $("#pvNext").style.display = ""; $("#pvMsg").textContent = "";
   } catch (e) { $("#pvMsg").textContent = e.message; }
-  $("#pvBtn").disabled = false;
+  $("#pvBtn").disabled = false; $("#pvHire").disabled = false;
 }
-$("#pvBtn").onclick = () => preview(false);
+$("#pvBtn").onclick = () => preview(false, "podcast");
+$("#pvHire").onclick = () => preview(false, "hiring");
 $("#pvNext").onclick = () => preview(true);
 $("#saveBtn").onclick = async () => {
   const icp = {summary: $("#s_summary").value, auto_daily: $("#s_auto_daily").value === "1", custom_emails: $("#s_custom_emails").value === "1", research_people: $("#s_research_people").value === "1"};

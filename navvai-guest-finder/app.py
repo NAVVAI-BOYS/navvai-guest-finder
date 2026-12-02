@@ -1153,6 +1153,11 @@ def preview_email(cid):
     leads = [l for l in load()["leads"].get(cid, {}).values() if l["lane"] == body.get("lane", "podcast")]
     if not leads:
         return jsonify(error="Find some leads first, then the preview uses one of them"), 400
+    if body.get("lane") == "hiring":
+        # a hiring email goes to a named person, so only companies whose people have been found can be previewed
+        leads = [l for l in leads if l.get("contacts")]
+        if not leads:
+            return jsonify(error="Press Find emails on a few hiring companies first, so the preview knows who the email is to"), 400
     pick = sorted(leads, key=lambda l: (bool(l.get("contacts")), l.get("score", 0)), reverse=True)
     skip = int(body.get("n") or 0) % len(pick)
     l = pick[skip]
