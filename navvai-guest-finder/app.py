@@ -44,26 +44,12 @@ BLANK_ICP = {
     "target_podcast": 100, "target_hiring": 100, "min_score": 7, "event_topics": [],
     "event_months": 6,
     "invite_show": "", "invite_sender": "", "invite_guests": "", "invite_ask": "Open to a quick call next week?",
-    "custom_emails": False, "research_people": True, "invite_subject": "A podcast invite + {topic}", "invite_template": "",
+    "custom_emails": False,
 }
-
-# the fixed part of every invite; the AI only fills {personal_line}, {angles} and {topic}
-DEFAULT_TEMPLATE = """Hi {first_name},
-
-We'd love to have you on {show}. {personal_line}
-
-We've been having discussions with senior leaders throughout the technology and financial services space, including guests from JPMorgan Chase, Plug and Play Tech Center and Copado, with more to come.
-
-The channel has now reached over 120,000 views, and the audience is still growing week by week. It would be wonderful to have you on the show to talk about {angles}.
-
-Open to a quick call next week?
-
-{sender}"""
-PLACEHOLDERS = ["first_name", "show", "sender", "topic", "personal_line", "angles"]
 
 # what each seeded client's invites say, filled in once for clients saved before this existed
 INVITE_DEFAULTS = {
-    "navvai": {"invite_show": "The Navvai Shift", "invite_sender": "Darnel Green", "invite_template": DEFAULT_TEMPLATE},
+    "navvai": {"invite_show": "The Navvai Shift", "invite_sender": "Darnel Green"},
     "tradegauge": {"invite_show": "The Add-Back", "invite_sender": "Darnel Green",
                    "invite_guests": "Recent guests include senior leaders from JPMorgan Chase, Quilter and EisnerAmper, "
                                     "and the channel has passed 120,000 views."},
@@ -189,31 +175,17 @@ def add_invite_defaults():
     save()
 
 
-def add_templates():
-    data = load()
-    if data.get("template_v") == 1:
-        return
-    for c in data["clients"].values():
-        c["icp"].setdefault("invite_subject", "A podcast invite + {topic}")
-        if not c["icp"].get("invite_template"):
-            c["icp"]["invite_template"] = DEFAULT_TEMPLATE
-    data["template_v"] = 1
-    save()
-
-
 def seed():
     data = load()
     if data["clients"]:
         loosen_existing()
         add_invite_defaults()
-        add_templates()
         return
     for s in SEEDS:
         cid = new_id()
         icp = copy.deepcopy(BLANK_ICP)
         icp.update(s["icp"])
         icp.update(INVITE_DEFAULTS.get(s["name"].lower(), {}))
-        icp["invite_template"] = icp.get("invite_template") or DEFAULT_TEMPLATE
         data["clients"][cid] = {"id": cid, "name": s["name"], "icp": icp, "created": now(),
                                 "instantly": {"api_key": "", "podcast_campaign": "", "hiring_campaign": ""},
                                 "last_run": ""}
@@ -428,13 +400,9 @@ def update_client(cid):
         c["icp"]["auto_daily"] = bool(icp["auto_daily"])
     if "custom_emails" in icp:
         c["icp"]["custom_emails"] = bool(icp["custom_emails"])
-    if "research_people" in icp:
-        c["icp"]["research_people"] = bool(icp["research_people"])
-    for f in ("invite_show", "invite_sender", "invite_guests", "invite_ask", "invite_subject"):
+    for f in ("invite_show", "invite_sender", "invite_guests", "invite_ask"):
         if f in icp:
             c["icp"][f] = str(icp[f]).strip()[:400]
-    if "invite_template" in icp:
-        c["icp"]["invite_template"] = str(icp["invite_template"]).replace("\r\n", "\n").strip()[:4000]
     inst = body.get("instantly") or {}
     for f in ("podcast_campaign", "hiring_campaign"):
         if f in inst:
@@ -1095,12 +1063,8 @@ def invite_facts(c, l, p):
     icp = c["icp"]
     first, _ = split_name(p.get("name", "") or l.get("name", ""))
     ev = l.get("evidence") or []
-    avoid = ""
     if l["lane"] == "hiring":
-        # we found them through a job ad, but the email must never say so: the hook is the company and their role
-        found = "; ".join(x for x in (l.get("industry"), l.get("hq") and f"based in {l.get('hq')}") if x)
-        avoid = ("hiring, recruiting, job ads, open roles, vacancies, growing the team, or how we found them. "
-                 "Base the personal line on what the company does and the person's role instead")
+        found = f"{l.get('company')} is hiring a {l.get('hiring_for')}" + (f" ({l.get('open_roles')} roles open)" if (l.get("open_roles") or 0) > 1 else "")
     else:
         found = "; ".join(f"{e.get('label')}" + (f" ({e.get('date')})" if e.get("date") else "") for e in ev[:3])
         kinds = [k for k, n in (("podcast guest", l.get("shows")), ("event speaker", l.get("events"))) if n]
@@ -1112,63 +1076,7 @@ def invite_facts(c, l, p):
         "what the company does": l.get("what_they_do") or (l.get("about") or "")[:300],
         "why we found them": found,
         "who the show is for": icp.get("summary"),
-        "never mention": avoid,
     }
-
-
-RESEARCH_COST = 0.05  # rough dollars for one person's web read, counted in the monthly search budget
-
-
-def build_invite(icp, l, p, subject_t=None, body_t=None):
-    """The host's fixed template with the AI written personal parts dropped in. Returns {"subject", "body"} or None."""
-    facts = invite_facts({"icp": icp}, l, p)
-    if icp.get("research_people", True):
-        name = p.get("name") or l.get("name")
-        bg = p.get("background")
-        if bg is None:
-            try:
-                bg = sources.claude_research_person(name, p.get("title") or l.get("title"), l.get("company"), l.get("domain"))
-            except sources.SourceError:
-                bg = []
-            p["background"] = bg  # kept, so a rewrite or preview does not pay for the same research twice
-            Wallet().add(RESEARCH_COST)
-        facts["their background"] = "; ".join(bg)
-    parts = sources.claude_write_parts(facts)
-    if parts is None:
-        return None
-    values = {"first_name": facts["first_name"] or "there", "show": icp.get("invite_show", ""),
-              "sender": icp.get("invite_sender", ""), **parts}
-    return {"subject": sources.fill_template(subject_t if subject_t is not None else icp.get("invite_subject") or "A podcast invite + {topic}", values),
-            "body": sources.fill_template(body_t if body_t is not None else icp.get("invite_template") or DEFAULT_TEMPLATE, values)}
-
-
-@app.post("/api/clients/<cid>/preview-email")
-def preview_email(cid):
-    """Write one real email from the template in the settings box, unsaved, so the host sees the finished thing."""
-    c = client_or_404(cid)
-    body = request.get_json(silent=True) or {}
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        return jsonify(error="Add ANTHROPIC_API_KEY in Render to preview emails"), 400
-    icp = {**c["icp"], **{k: body[k] for k in ("invite_show", "invite_sender") if body.get(k)}}
-    leads = [l for l in load()["leads"].get(cid, {}).values() if l["lane"] == body.get("lane", "podcast")]
-    if not leads:
-        return jsonify(error="Find some leads first, then the preview uses one of them"), 400
-    if body.get("lane") == "hiring":
-        # a hiring email goes to a named person, so only companies whose people have been found can be previewed
-        leads = [l for l in leads if l.get("contacts")]
-        if not leads:
-            return jsonify(error="Press Find emails on a few hiring companies first, so the preview knows who the email is to"), 400
-    pick = sorted(leads, key=lambda l: (bool(l.get("contacts")), l.get("score", 0)), reverse=True)
-    skip = int(body.get("n") or 0) % len(pick)
-    l = pick[skip]
-    p = (l.get("contacts") or [{"name": l.get("name", ""), "title": l.get("title", ""), "email": ""}])[0]
-    try:
-        d = build_invite(icp, l, p, body.get("invite_subject"), body.get("invite_template"))
-    except sources.SourceError as e:
-        return jsonify(error=str(e)), 502
-    save()
-    return jsonify(lead=(p.get("name") or l.get("name") or "") + (f", {l.get('company')}" if l.get("company") else ""),
-                   subject=d["subject"], body=d["body"], background=p.get("background") or [])
 
 
 def plural_s(n, word):
@@ -1184,14 +1092,13 @@ def do_write_emails(cid, lane, keys):
 
     try:
         c = load()["clients"][cid]
-        # writing is harmless, so sent leads can be drafted too, to preview the wording
-        rows = [l for l in _pick(cid, lane, keys, ("ready",)) if l.get("contacts") and l["status"] in ("ready", "contacted")]
+        rows = [l for l in _pick(cid, lane, keys, ("ready",)) if l.get("contacts")]
         jobs = [(l, p) for l in rows for p in l["contacts"] if keys or not p.get("draft")]
         log(f"Writing {plural_s(len(jobs), 'email')} for {c['icp'].get('invite_show')} in "
             f"{c['icp'].get('invite_sender')}'s voice")
 
         def one(job):
-            return job, build_invite(c["icp"], job[0], job[1])
+            return job, sources.claude_write_invite(invite_facts(c, job[0], job[1]))
 
         from concurrent.futures import ThreadPoolExecutor
         done = failed = 0
