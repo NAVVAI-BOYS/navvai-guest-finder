@@ -550,7 +550,7 @@ WEBSITE:
 NOTES FROM THE TEAM:
 {notes}"""
     data = fetch_json("https://api.anthropic.com/v1/messages",
-                      data={"model": model, "max_tokens": 1500, "messages": [{"role": "user", "content": prompt}]},
+                      data={"model": model, "max_tokens": 4000, "messages": [{"role": "user", "content": prompt}]},
                       headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=90)
     text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
     m = re.search(r"\{.*\}", text, re.S)
@@ -645,7 +645,7 @@ Return only a JSON array, one object per company in order, with keys:
 
 {chr(10).join(blocks)}"""
     data = fetch_json("https://api.anthropic.com/v1/messages",
-                      data={"model": model, "max_tokens": 1500, "messages": [{"role": "user", "content": prompt}]},
+                      data={"model": model, "max_tokens": 4000, "messages": [{"role": "user", "content": prompt}]},
                       headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=90)
     text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
     m = re.search(r"\[.*\]", text, re.S)
@@ -744,7 +744,8 @@ def claude_write_parts(facts):
     last = ""
     for attempt in range(2):
         data = fetch_json("https://api.anthropic.com/v1/messages",
-                          data={"model": model, "max_tokens": 1000, "messages": [{"role": "user", "content": ask}]},
+                          data={"model": model, "max_tokens": 4000 if attempt == 0 else 8000,
+                                "messages": [{"role": "user", "content": ask}]},
                           headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=90)
         text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
         last = text or f"(no text, stop reason {data.get('stop_reason')})"
@@ -790,7 +791,7 @@ Return only a JSON array of up to five short facts about their career and work: 
 milestones, awards, a view they are known for. Plain words, one fact per string, no dashes.
 Only include a fact if the source is clearly about this same person at this company. If unsure, leave it out. If nothing, return []."""
     data = fetch_json("https://api.anthropic.com/v1/messages",
-                      data={"model": model, "max_tokens": 1200,
+                      data={"model": model, "max_tokens": 4000,
                             "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}],
                             "messages": [{"role": "user", "content": prompt}]},
                       headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=120)
