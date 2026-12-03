@@ -49,7 +49,26 @@ BLANK_ICP = {
 }
 
 # the fixed part of every invite; the AI only fills {personal_line}, {angles} and {topic}
-DEFAULT_TEMPLATE = """Hi {first_name},
+DEFAULT_TEMPLATE = """Greetings {first_name},
+
+We'd love to have you participate on our podcast. {personal_line}
+
+We've been having discussions with senior leaders throughout the technology and financial services space, including guests from JPMorgan Chase, Plug and Play Tech Center, and Copado, with more to come.
+
+The channel has now reached over 120,000 views, and the audience is still growing week by week. It would be wonderful to have you on the show to share your perspective and experience with our audience.
+
+Aside from being a fun conversation, it could be a great chance for some online visibility.
+
+Shall I send some more information?
+
+Looking forward to hearing back from you!
+
+P.S There is no investment needed to be on the podcast. It is 100% Free.
+
+Sincerely,
+{sender}
+Co Founder, Navvai"""
+OLD_POD_TEMPLATE = """Hi {first_name},
 
 We'd love to have you on {show}. {personal_line}
 
@@ -61,7 +80,43 @@ Open to a quick call next week?
 
 {sender}"""
 # hiring leads get their own email: same voice, never a word about the job ad
-DEFAULT_HIRING_TEMPLATE = """Greetings {first_name}
+DEFAULT_HIRING_TEMPLATE = """Hi {first_name}
+
+We'd love to have you participate on our podcast. {personal_line}
+
+We've been having discussions with senior leaders throughout the technology and financial services space, including guests from JPMorgan Chase, Plug and Play Tech Center, and Copado, with more to come.
+
+The channel has now reached over 120,000 views, and the audience is still growing week by week. It would be wonderful to have you on the show to talk about {angles}.
+
+Aside from being a fun conversation, it puts your story in front of the senior leaders who buy what you sell.
+
+Shall I send some more information?
+
+Looking forward to hearing back from you!
+
+Sincerely,
+{sender}
+Co Founder, Navvai"""
+OLD_HIRING_TEMPLATE_2 = """Greetings {first_name}
+
+We'd love to have you participate on our podcast. {personal_line}
+
+We've been having discussions with senior leaders throughout the technology and financial services space, including guests from JPMorgan Chase, Plug and Play Tech Center, and Copado, with more to come.
+
+The channel has now reached over 120,000 views, and the audience is still growing week by week. It would be wonderful to have you on the show to share your perspective and experience with our audience.
+
+Aside from being a fun conversation, it could be a great chance for some online visibility.
+
+Shall I send some more information?
+
+Looking forward to hearing back from you!
+
+P.S There is no investment needed to be on the podcast. It is 100% Free.
+
+Sincerely,
+{sender}
+Co Founder, Navvai"""
+OLD_HIRING_TEMPLATE = """Greetings {first_name}
 
 We'd love to have you participate on our podcast. {personal_line}
 
@@ -80,7 +135,7 @@ PLACEHOLDERS = ["first_name", "show", "sender", "topic", "personal_line", "angle
 
 # what each seeded client's invites say, filled in once for clients saved before this existed
 INVITE_DEFAULTS = {
-    "navvai": {"invite_show": "The Navvai Shift", "invite_sender": "Darnel Green", "invite_template": DEFAULT_TEMPLATE},
+    "navvai": {"invite_show": "The Navvai Shift", "invite_sender": "Josh Miller", "invite_template": DEFAULT_TEMPLATE},
     "tradegauge": {"invite_show": "The Add-Back", "invite_sender": "Darnel Green",
                    "invite_guests": "Recent guests include senior leaders from JPMorgan Chase, Quilter and EisnerAmper, "
                                     "and the channel has passed 120,000 views."},
@@ -230,6 +285,39 @@ def add_hiring_templates():
     save()
 
 
+def update_hiring_template():
+    """Clients still on the first hiring email get the full house version; edited ones are left alone."""
+    data = load()
+    if data.get("hiring_template_v2") == 1:
+        return
+    for c in data["clients"].values():
+        if c["icp"].get("invite_template_hiring", "").strip() in ("", OLD_HIRING_TEMPLATE.strip()):
+            c["icp"]["invite_template_hiring"] = DEFAULT_HIRING_TEMPLATE
+    data["hiring_template_v2"] = 1
+    save()
+
+
+def set_house_templates():
+    """The two house emails, signed by Josh Miller for Navvai. Other clients get them only if still on an old default."""
+    data = load()
+    if data.get("template_v3") == 1:
+        return
+    old_pod = {OLD_POD_TEMPLATE.strip(), ""}
+    old_hire = {OLD_HIRING_TEMPLATE.strip(), OLD_HIRING_TEMPLATE_2.strip(), ""}
+    for c in data["clients"].values():
+        icp = c["icp"]
+        if c["name"].strip().lower() == "navvai":
+            icp.update(invite_template=DEFAULT_TEMPLATE, invite_template_hiring=DEFAULT_HIRING_TEMPLATE, invite_sender="Josh Miller",
+                       invite_subject="A podcast invite + {topic}", invite_subject_hiring="A podcast invite + {topic}")
+            continue
+        if icp.get("invite_template", "").strip() in old_pod:
+            icp["invite_template"] = DEFAULT_TEMPLATE
+        if icp.get("invite_template_hiring", "").strip() in old_hire:
+            icp["invite_template_hiring"] = DEFAULT_HIRING_TEMPLATE
+    data["template_v3"] = 1
+    save()
+
+
 def seed():
     data = load()
     if data["clients"]:
@@ -237,6 +325,8 @@ def seed():
         add_invite_defaults()
         add_templates()
         add_hiring_templates()
+        update_hiring_template()
+        set_house_templates()
         return
     for s in SEEDS:
         cid = new_id()
@@ -1138,6 +1228,19 @@ def find_emails(cid):
     return jsonify(started=True)
 
 
+def hiring_theme(role):
+    """The area a company is investing in, said as a topic rather than a job: Head of Marketing becomes marketing and growth."""
+    r = (role or "").lower()
+    for words, theme in ((("marketing", "brand", "content", "demand", "growth", "seo", "social"), "marketing and growth"),
+                         (("sales", "revenue", "business development", "account executive", "partnership"), "sales and revenue growth"),
+                         (("customer success", "account manager"), "keeping and growing customers"),
+                         (("product",), "product and growth"),
+                         (("operations", "coo"), "scaling operations as they grow")):
+        if any(w in r for w in words):
+            return theme
+    return "how the company is growing"
+
+
 def invite_facts(c, l, p):
     """Everything the writer may use for one person. Only what we found, so nothing gets invented."""
     icp = c["icp"]
@@ -1147,8 +1250,10 @@ def invite_facts(c, l, p):
     if l["lane"] == "hiring":
         # we found them through a job ad, but the email must never say so: the hook is the company and their role
         found = "; ".join(x for x in (l.get("industry"), l.get("hq") and f"based in {l.get('hq')}") if x)
-        avoid = ("hiring, recruiting, job ads, open roles, vacancies, growing the team, or how we found them. "
-                 "Base the personal line on what the company does and the person's role instead")
+        theme = hiring_theme(l.get("hiring_for", ""))
+        avoid = ("hiring, recruiting, job ads, open roles, vacancies, new hires, building or growing the team, or how we found them. "
+                 "Lead with their own experience and story. Where it fits naturally, the angles can touch on "
+                 f"{theme}, as one topic among others, never the whole email, so nobody feels it is only about growth")
     else:
         found = "; ".join(f"{e.get('label')}" + (f" ({e.get('date')})" if e.get("date") else "") for e in ev[:3])
         kinds = [k for k, n in (("podcast guest", l.get("shows")), ("event speaker", l.get("events"))) if n]
