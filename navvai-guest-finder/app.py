@@ -1466,7 +1466,13 @@ def write_emails_into(cid, lane, keys, log):
         c = load()["clients"][cid]
         # writing is harmless, so sent leads can be drafted too, to preview the wording
         rows = [l for l in _pick(cid, lane, keys, ("ready",)) if l.get("contacts") and l["status"] in ("ready", "contacted")]
-        jobs = [(l, p) for l in rows for p in l["contacts"] if keys or not p.get("draft")]
+        # only people with no email written yet, or still on the standard one, so nothing is paid for twice
+        # and an edited email is never overwritten
+        jobs = [(l, p) for l in rows for p in l["contacts"]
+                if not p.get("draft") or (p["draft"].get("fallback") and not p["draft"].get("edited"))]
+        kept = sum(1 for l in rows for p in l["contacts"] if p.get("draft")) - sum(1 for _, p in jobs if p.get("draft"))
+        if kept:
+            log(f"Left {plural_s(kept, 'email')} already written as they are")
         log(f"Writing {plural_s(len(jobs), 'email')} for {c['icp'].get('invite_show')} in "
             f"{c['icp'].get('invite_sender')}'s voice")
 
