@@ -823,7 +823,14 @@ def clean_invite(t, body=False):
 
 
 def invite_html(body):
-    """The body as simple HTML for Instantly: a paragraph per block, line breaks kept."""
+    """The body as HTML the way Instantly's own editor writes it: one <div> per line and an empty line
+    (<div><br></div>) between paragraphs, so the gaps show in Instantly and in every inbox.
+    Apostrophes and quotes are left as they are."""
     import html as _h
     blocks = [b for b in body.split("\n\n") if b.strip()]
-    return "".join("<p>" + _h.escape(b.strip()).replace("\n", "<br>") + "</p>" for b in blocks)
+    out = []
+    for b in blocks:
+        if out:
+            out.append("<div><br></div>")
+        out += ["<div>" + (_h.escape(line, quote=False) or "<br>") + "</div>" for line in b.strip().split("\n")]
+    return "".join(out)
