@@ -332,6 +332,21 @@ def set_send_to_me():
     save()
 
 
+NAVVAI_LEAD_TEST = "ce964527-65f9-41ea-b37a-e943286f5407"
+
+
+def set_lead_test():
+    """Navvai's paused test campaign, where real leads go to check how their emails fill in, without sending."""
+    data = load()
+    if data.get("lead_test_v1") == 1:
+        return
+    for c in data["clients"].values():
+        if c["name"].strip().lower() == "navvai" and not c.setdefault("instantly", {}).get("lead_test_campaign"):
+            c["instantly"]["lead_test_campaign"] = NAVVAI_LEAD_TEST
+    data["lead_test_v1"] = 1
+    save()
+
+
 def plain_subjects():
     """Subject is simply "A podcast invite" unless someone set their own wording."""
     data = load()
@@ -370,6 +385,7 @@ def seed():
         set_send_to_me()
         plain_subjects()
         topic_subjects()
+        set_lead_test()
         return
     for s in SEEDS:
         cid = new_id()
@@ -465,7 +481,8 @@ def public_client(c):
                           "key_hint": ("..." + key[-4:]) if key else ("from Render" if os.environ.get("INSTANTLY_API_KEY") else ""),
                           "podcast_campaign": inst.get("podcast_campaign", ""),
                           "hiring_campaign": inst.get("hiring_campaign", ""),
-                          "test_campaign": inst.get("test_campaign", ""), "test_email": inst.get("test_email", "")},
+                          "test_campaign": inst.get("test_campaign", ""), "test_email": inst.get("test_email", ""),
+                          "lead_test_campaign": inst.get("lead_test_campaign", "")},
             "counts": counts, "contacted": len(load()["contacted"].get(c["id"], [])),
             "running": RUNS.get(c["id"], {}).get("running", False)}
 
@@ -617,7 +634,7 @@ def update_client(cid):
         if f in icp:
             c["icp"][f] = str(icp[f]).replace("\r\n", "\n").strip()[:4000]
     inst = body.get("instantly") or {}
-    for f in ("podcast_campaign", "hiring_campaign", "test_campaign", "test_email"):
+    for f in ("podcast_campaign", "hiring_campaign", "test_campaign", "test_email", "lead_test_campaign"):
         if f in inst:
             c["instantly"][f] = inst[f].strip()
     if inst.get("api_key"):
@@ -1590,6 +1607,44 @@ def test_draft_instantly(cid):
     except sources.SourceError as e:
         return jsonify(error=f"Instantly said: {str(e)[:200]}"), 502
     return jsonify(sent_to=addr)
+
+
+@app.post("/api/clients/<cid>/send-test")
+def send_test_campaign(cid):
+    """Put the selected leads, with their written emails, into the paused test campaign so you can preview them in
+    Instantly. Nothing is sent, the leads stay where they are and are not marked contacted."""
+    c = client_or_404(cid)
+    body = request.get_json(silent=True) or {}
+    inst = c.get("instantly", {})
+    key = inst.get("api_key") or os.environ.get("INSTANTLY_API_KEY", "")
+    camp = inst.get("lead_test_campaign", "")
+    if not key or not camp:
+        return jsonify(error="Add the Instantly API key and the test campaign ID in ICP and settings, under Instantly"), 400
+    keys = body.get("keys") or []
+    if not keys:
+        return jsonify(error="Tick the leads to send to the test campaign first"), 400
+    leads = load()["leads"].get(cid, {})
+    sent, failed, unwritten = 0, [], 0
+    for k in keys:
+        l = leads.get(k)
+        if not l:
+            continue
+        for p in l.get("contacts", []):
+            if not p.get("draft"):
+                unwritten += 1
+                continue
+            first, last = split_name(p.get("name", ""))
+            try:
+                sources.instantly_add_lead(key, camp, {
+                    "email": p["email"], "first_name": first, "last_name": last,
+                    "company_name": l.get("company", ""), "website": l.get("domain", ""), "skip_if_in_workspace": False,
+                    "custom_variables": {"subject": p["draft"]["subject"], "email_body": sources.invite_html(p["draft"]["body"])}})
+                sent += 1
+            except sources.SourceError as e:
+                failed.append({"email": p["email"], "error": str(e)[:160]})
+                if len(failed) >= 3 and not sent:
+                    break
+    return jsonify(sent=sent, failed=failed, not_written=unwritten)
 
 
 @app.post("/api/clients/<cid>/send")

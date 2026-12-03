@@ -236,6 +236,7 @@ textarea{min-height:96px;resize:vertical}
       <button class="btn dark small" id="findBtn">Find emails</button>
 <button class="btn ghost small" id="rescoreBtn" title="Score these leads again with the current scoring and ICP">Rescore</button>
       <button class="btn dark small" id="writeBtn">Write emails</button>
+      <button class="btn ghost small" id="sendTestBtn" title="Put the ticked leads and their written emails into the paused test campaign, so you can preview them in Instantly. Nothing is sent and they stay in this list">Send to test campaign</button>
       <button class="btn small" id="sendBtn">Send to Instantly</button>
     </div>
     <div class="leads" id="leads"></div>
@@ -374,6 +375,7 @@ textarea{min-height:96px;resize:vertical}
         <div><label class="f">Podcast guests and speakers campaign ID</label><input id="s_podcast_campaign"></div>
         <div><label class="f">Hiring campaign ID</label><input id="s_hiring_campaign"></div>
         <div><label class="f">Send to me campaign ID <small>a campaign with only {{subject}} and {{email_body}}, left running</small></label><input id="s_test_campaign"></div>
+        <div><label class="f">Test campaign ID <small>a paused campaign with {{subject}} and {{email_body}}, for previewing real leads. Never start it</small></label><input id="s_lead_test_campaign"></div>
         <div><label class="f">Your email for tests <small>leave empty to use your alert email. Tests arrive as you+test@ so Instantly never skips them</small></label><input id="s_test_email" placeholder="your alert email"></div>
       </div>
     </div>
@@ -543,7 +545,7 @@ function selectLane(lane) {
 // ---------------------------------------------------------------- runs
 function setRunning(on) {
   $$("[data-run]").forEach(b => b.disabled = on);
-  $("#findBtn").disabled = on; $("#sendBtn").disabled = on; $("#writeBtn").disabled = on; $("#rescoreBtn").disabled = on;
+  $("#findBtn").disabled = on; $("#sendBtn").disabled = on; $("#sendTestBtn").disabled = on; $("#writeBtn").disabled = on; $("#rescoreBtn").disabled = on;
 }
 $$("[data-run]").forEach(b => b.onclick = async () => {
   const lane = b.dataset.run;
@@ -721,6 +723,15 @@ $("#writeBtn").onclick = async () => {
     S.sel = new Set(); startPoll("Writing emails");
   } catch (e) { toast(e.message); }
 };
+$("#sendTestBtn").onclick = async () => {
+  if (!S.sel.size) { toast("Tick the leads to send to the test campaign first"); return; }
+  const btn = $("#sendTestBtn"); btn.disabled = true;
+  try {
+    const r = await api(`/api/clients/${S.cid}/send-test`, {method: "POST", json: {keys: [...S.sel]}});
+    toast(`${plural(r.sent, "email")} put in the test campaign. Preview them in Instantly, nothing was sent` + (r.not_written ? `. ${r.not_written} skipped with no written email yet` : "") + (r.failed.length ? `. ${r.failed.length} failed: ${r.failed[0].error}` : ""));
+  } catch (e) { toast(e.message); }
+  btn.disabled = false;
+};
 $("#sendBtn").onclick = async () => {
   const btn = $("#sendBtn"); btn.disabled = true;
   try {
@@ -813,7 +824,7 @@ function fillSettings() {
   if (S.spend) $("#spendLine").textContent = `This month, all clients: about $${S.spend.spent.toFixed(2)} of the $${S.spend.cap} budget`;
   $("#s_key").value = ""; $("#keyHint").textContent = c.instantly.key_hint ? `set (${c.instantly.key_hint})` : "not set";
   $("#s_podcast_campaign").value = c.instantly.podcast_campaign; $("#s_hiring_campaign").value = c.instantly.hiring_campaign;
-  $("#s_test_campaign").value = c.instantly.test_campaign || ""; $("#s_test_email").value = c.instantly.test_email || "";
+  $("#s_test_campaign").value = c.instantly.test_campaign || ""; $("#s_test_email").value = c.instantly.test_email || ""; $("#s_lead_test_campaign").value = c.instantly.lead_test_campaign || "";
   syncSegs();
 }
 $("#pfBtn").onclick = async () => {
@@ -857,7 +868,7 @@ $("#saveBtn").onclick = async () => {
   LISTS.forEach(f => icp[f] = $("#s_" + f).value);
   NUMS.forEach(f => icp[f] = $("#s_" + f).value);
   const instantly = {podcast_campaign: $("#s_podcast_campaign").value, hiring_campaign: $("#s_hiring_campaign").value,
-    test_campaign: $("#s_test_campaign").value, test_email: $("#s_test_email").value};
+    test_campaign: $("#s_test_campaign").value, test_email: $("#s_test_email").value, lead_test_campaign: $("#s_lead_test_campaign").value};
   if ($("#s_key").value.trim()) instantly.api_key = $("#s_key").value.trim();
   try { await api(`/api/clients/${S.cid}`, {method: "PUT", json: {name: $("#s_name").value, icp, instantly}}); toast("Saved"); S.amtFor = null; await loadState(true); fillSettings(); }
   catch (e) { toast(e.message); }
