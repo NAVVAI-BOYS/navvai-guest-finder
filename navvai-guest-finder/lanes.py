@@ -259,20 +259,8 @@ def run_hiring(icp, log):
         return []
     jobs = []
     used, failed = [], []
-    try:
-        want = int(icp.get("target_hiring") or 100)
-        # about 6 ads per company wanted, spread over the roles; small asks stay small and quick
-        per_search = min(1000, max(25, (want * 6) // max(1, len(kws) * len(countries))))
-        if os.environ.get("APIFY_TOKEN"):
-            log(f"Asking Apify for up to {per_search} LinkedIn job ads for each of {len(kws)} roles, this can take a few minutes")
-        got = sources.apify_jobs(kws, countries, per_search, icp.get("max_usd") or 2, log)
-        if got is not None:
-            jobs += got
-            used.append(f"LinkedIn via Apify ({len(got)})")
-    except sources.SourceError as e:
-        log(f"Apify failed: {e}")
-        failed.append("Apify")
-        alerts.check("Apify", e)
+    want = int(icp.get("target_hiring") or 100)
+    # free job boards first; LinkedIn through Apify (paid) only tops up what they could not cover
     try:
         got = sources.adzuna_jobs(kws, countries)
         if got is not None:
@@ -289,6 +277,23 @@ def run_hiring(icp, log):
     except sources.SourceError as e:
         log(f"Reed failed: {e}")
         failed.append("Reed")
+    free_cos = len({(j.get("company") or "").strip().lower() for j in jobs if j.get("company")})
+    # about half of companies survive the filters and the score floor, so aim for twice the number wanted
+    need = max(0, want * 2 - free_cos) if os.environ.get("HIRING_FREE_FIRST", "1") == "1" else want * 2
+    if used:
+        log(f"Free job boards gave {free_cos} companies" + ("" if need else f", enough for {want}, so LinkedIn (paid) was skipped"))
+    if need and os.environ.get("APIFY_TOKEN") and os.environ.get("HIRING_FREE_ONLY", "0") != "1":
+        try:
+            per_search = min(1000, max(25, (need * 3) // max(1, len(kws) * len(countries))))
+            log(f"Topping up from LinkedIn via Apify (paid): up to {per_search} job ads for each of {len(kws)} roles, this can take a few minutes")
+            got = sources.apify_jobs(kws, countries, per_search, icp.get("max_usd") or 2, log)
+            if got is not None:
+                jobs = got + jobs  # LinkedIn first, its company details are the richest when the same job is listed twice
+                used.append(f"LinkedIn via Apify ({len(got)})")
+        except sources.SourceError as e:
+            log(f"Apify failed: {e}")
+            failed.append("Apify")
+            alerts.check("Apify", e)
     watch = icp.get("watch_companies") or []
     if watch:
         n = 0
