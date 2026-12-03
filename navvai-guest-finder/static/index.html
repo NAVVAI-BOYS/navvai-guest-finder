@@ -161,6 +161,15 @@ textarea{min-height:96px;resize:vertical}
   details.draft summary{cursor:pointer;font-size:14px}
   details.draft .d-subj{width:100%;margin:8px 0 6px;font-weight:600}
   details.draft .d-body{width:100%;font-family:inherit;font-size:14px;line-height:1.5}
+  .lanetabs{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:18px 0 8px}
+  .lanetabs>button{font:inherit;font-weight:600;font-size:15px;padding:9px 16px;border-radius:10px;border:1px solid #e5e7eb;background:#fff;cursor:pointer}
+  .lanetabs>button.on{background:#0f172a;color:#fff;border-color:#0f172a}
+  .lanetabs>button i{font-style:normal;opacity:.7;margin-left:6px}
+  .lanetabs .subtype{margin-left:auto;font-size:13px;color:#64748b}
+  .lanetabs .subtype button{font:inherit;font-size:13px;border:0;background:none;padding:4px 8px;border-radius:6px;cursor:pointer;color:#334155}
+  .lanetabs .subtype button.on{background:#e2e8f0;font-weight:600}
+  .ltype{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.3px;text-transform:uppercase;padding:2px 8px;border-radius:999px;margin-right:8px;vertical-align:middle}
+  .t-pod{background:#ffedd5;color:#9a3412}.t-spk{background:#e0f2fe;color:#075985}.t-both{background:#ede9fe;color:#5b21b6}.t-hire{background:#dcfce7;color:#166534}
 </style>
 </head>
 <body>
@@ -216,6 +225,7 @@ textarea{min-height:96px;resize:vertical}
     </div>
     <div class="log" id="log"></div>
 
+    <div class="lanetabs" id="laneTabs"></div>
     <div class="listbar">
       <div class="filters" id="filters"></div>
       <span class="sp"></span>
@@ -223,6 +233,7 @@ textarea{min-height:96px;resize:vertical}
       <button class="btn ghost small" id="skipBtn">Skip</button>
       <button class="btn ghost small" id="exportBtn">Export CSV</button>
       <button class="btn dark small" id="findBtn">Find emails</button>
+<button class="btn ghost small" id="rescoreBtn" title="Score these leads again with the current scoring and ICP">Rescore</button>
       <button class="btn dark small" id="writeBtn">Write emails</button>
       <button class="btn small" id="sendBtn">Send to Instantly</button>
     </div>
@@ -529,7 +540,7 @@ function selectLane(lane) {
 // ---------------------------------------------------------------- runs
 function setRunning(on) {
   $$("[data-run]").forEach(b => b.disabled = on);
-  $("#findBtn").disabled = on; $("#sendBtn").disabled = on; $("#writeBtn").disabled = on;
+  $("#findBtn").disabled = on; $("#sendBtn").disabled = on; $("#writeBtn").disabled = on; $("#rescoreBtn").disabled = on;
 }
 $$("[data-run]").forEach(b => b.onclick = async () => {
   const lane = b.dataset.run;
@@ -555,7 +566,26 @@ function pollRun() {
 
 // ---------------------------------------------------------------- leads
 const FILTERS = [["new", "New"], ["ready", "Ready to send"], ["no_email", "No email found"], ["contacted", "Sent"], ["exported", "Exported"], ["skipped", "Skipped"], ["all", "All"]];
+function leadType(l) {
+  if (l.lane === "hiring") return ["Hiring company", "t-hire"];
+  if (l.shows && l.events) return ["Podcast guest and speaker", "t-both"];
+  if (l.events) return ["Event speaker", "t-spk"];
+  return ["Podcast guest", "t-pod"];
+}
+
+function renderLaneTabs() {
+  const c = client() || {counts: {}};
+  const tot = lane => Object.values(c.counts[lane] || {}).reduce((a, b) => a + b, 0);
+  $("#laneTabs").innerHTML = `<button data-lt="podcast" class="${S.lane !== "hiring" ? "on" : ""}">Podcast guests and speakers <i>${tot("podcast")}</i></button>`
+    + `<button data-lt="hiring" class="${S.lane === "hiring" ? "on" : ""}">Hiring companies <i>${tot("hiring")}</i></button>`
+    + (S.lane !== "hiring" ? `<span class="subtype">Show: ${[["all", "All"], ["pod", "Podcast guests"], ["spk", "Event speakers"]].map(([v, t]) =>
+        `<button data-sub="${v}" class="${(S.sub || "all") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : "");
+  $$("#laneTabs [data-lt]").forEach(b => b.onclick = () => selectLane(b.dataset.lt));
+  $$("#laneTabs [data-sub]").forEach(b => b.onclick = () => { S.sub = b.dataset.sub; renderLaneTabs(); renderLeads(); });
+}
+
 function renderFilters() {
+  renderLaneTabs();
   const n = (client()?.counts[S.lane]) || {};
   const total = Object.values(n).reduce((a, b) => a + b, 0);
   $("#filters").innerHTML = FILTERS.map(([v, l]) => `<button data-f="${v}" class="${v === S.status ? "on" : ""}">${l}<i>${v === "all" ? total : (n[v] || 0)}</i></button>`).join("");
@@ -573,7 +603,8 @@ function band(sc) { return sc >= 9 ? "s9" : sc >= 8 ? "s8" : sc >= 7 ? "s7" : "s
 const STATUS = {new: "New", ready: "Ready to send", no_email: "No email found", contacted: "Sent", exported: "Exported", skipped: "Skipped"};
 
 function renderLeads() {
-  const isP = S.lane !== "hiring", rows = S.leads;
+  const isP = S.lane !== "hiring";
+  const rows = S.leads.filter(l => !isP || !S.sub || S.sub === "all" || (S.sub === "pod" ? l.shows : l.events));
   $("#selAll").checked = rows.length && rows.every(l => S.sel.has(l.key));
   const n = S.sel.size;
   $("#findBtn").textContent = n ? `Find emails (${n})` : "Find emails";
@@ -607,7 +638,7 @@ function renderLeads() {
     return `<div class="lead ${S.sel.has(l.key) ? "sel" : ""}">
       <input type="checkbox" data-key="${esc(l.key)}" ${S.sel.has(l.key) ? "checked" : ""} aria-label="Select">
       <div>
-        <div class="top">${top}</div>
+        <div class="top"><span class="ltype ${leadType(l)[1]}">${leadType(l)[0]}</span>${top}</div>
         <div class="what">${l.what_they_do ? esc(l.what_they_do) : `<span class="mut">No description found on their website.</span>`}</div>
         <div class="facts">${facts}</div>
         <div class="because">${because}</div>
@@ -643,6 +674,12 @@ $("#findBtn").onclick = async () => {
   try {
     await api(`/api/clients/${S.cid}/find-emails`, {method: "POST", json: {lane: S.lane, keys: [...S.sel]}});
     S.sel = new Set(); startPoll("Finding emails");
+  } catch (e) { toast(e.message); }
+};
+$("#rescoreBtn").onclick = async () => {
+  try {
+    await api(`/api/clients/${S.cid}/rescore`, {method: "POST", json: {lane: S.lane, keys: [...S.sel]}});
+    S.sel = new Set(); startPoll("Rescoring");
   } catch (e) { toast(e.message); }
 };
 $("#writeBtn").onclick = async () => {

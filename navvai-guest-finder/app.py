@@ -1375,6 +1375,43 @@ def do_write_emails(cid, lane, keys):
         RUNS[cid]["running"] = False
 
 
+def do_rescore(cid, lane, keys):
+    RUNS[cid] = {"running": True, "log": [], "started": now()}
+    lines = RUNS[cid]["log"]
+
+    def log(m):
+        lines.append(f"{time.strftime('%H:%M:%S')} {m}")
+
+    try:
+        c = load()["clients"][cid]
+        rows = [l for l in _pick(cid, lane, keys, ("new", "ready", "no_email")) if l["status"] in ("new", "ready", "no_email")]
+        log(f"Rescoring {plural_s(len(rows), 'lead')} with the current scoring and ICP")
+        before = {l["key"]: l.get("score") for l in rows}
+        for l in rows:
+            for k in ("score", "band", "score_reasons"):
+                l.pop(k, None)
+        enrich.enrich(rows, c["icp"], log)
+        save()
+        moved = sum(1 for l in rows if before.get(l["key"]) != l.get("score"))
+        floor = float(c["icp"].get("min_score") or 7)
+        under = sum(1 for l in rows if l.get("score", 0) < floor)
+        log(f"Done. {moved} {'score' if moved == 1 else 'scores'} changed" + (f", {under} now under your floor of {floor:g}, so you can skip them" if under else ""))
+    except Exception as e:  # noqa: BLE001
+        log(f"Stopped: {e}")
+    finally:
+        RUNS[cid]["running"] = False
+
+
+@app.post("/api/clients/<cid>/rescore")
+def rescore(cid):
+    client_or_404(cid)
+    body = request.get_json(silent=True) or {}
+    if RUNS.get(cid, {}).get("running"):
+        return jsonify(error="Something is already running for this client"), 409
+    threading.Thread(target=do_rescore, args=(cid, body.get("lane", "podcast"), body.get("keys") or []), daemon=True).start()
+    return jsonify(started=True)
+
+
 @app.post("/api/clients/<cid>/write-emails")
 def write_emails(cid):
     c = client_or_404(cid)
