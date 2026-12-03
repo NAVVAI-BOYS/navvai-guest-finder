@@ -792,7 +792,8 @@ milestones, awards, a view they are known for. Plain words, one fact per string,
 Only include a fact if the source is clearly about this same person at this company. If unsure, leave it out. If nothing, return []."""
     data = fetch_json("https://api.anthropic.com/v1/messages",
                       data={"model": model, "max_tokens": 4000,
-                            "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}],
+                            "tools": [{"type": "web_search_20250305", "name": "web_search",
+                                       "max_uses": max(1, int(os.environ.get("RESEARCH_SEARCHES", "3")))}],
                             "messages": [{"role": "user", "content": prompt}]},
                       headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=120)
     text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")

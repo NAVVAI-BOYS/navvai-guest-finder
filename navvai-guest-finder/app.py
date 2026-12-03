@@ -1580,7 +1580,8 @@ def invite_facts(c, l, p):
     }
 
 
-RESEARCH_COST = 0.05  # rough dollars for one person's web read, counted in the monthly search budget
+# rough dollars for one person's web read (about $0.015 a search plus reading the results), counted in the monthly search budget
+RESEARCH_COST = round(0.015 * max(1, int(os.environ.get("RESEARCH_SEARCHES", "3"))) + 0.005, 3)
 
 
 STANDARD_PARTS = {"topic": "", "personal_line": "", "angles": ""}
