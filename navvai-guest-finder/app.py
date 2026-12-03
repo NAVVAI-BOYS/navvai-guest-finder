@@ -335,6 +335,18 @@ def set_send_to_me():
 NAVVAI_LEAD_TEST = "ce964527-65f9-41ea-b37a-e943286f5407"
 
 
+def navvai_custom_on():
+    """Navvai sends a written email per person, so custom emails is on."""
+    data = load()
+    if data.get("navvai_custom_v1") == 1:
+        return
+    for c in data["clients"].values():
+        if c["name"].strip().lower() == "navvai":
+            c["icp"]["custom_emails"] = True
+    data["navvai_custom_v1"] = 1
+    save()
+
+
 def set_lead_test():
     """Navvai's paused test campaign, where real leads go to check how their emails fill in, without sending."""
     data = load()
@@ -386,6 +398,7 @@ def seed():
         plain_subjects()
         topic_subjects()
         set_lead_test()
+        navvai_custom_on()
         return
     for s in SEEDS:
         cid = new_id()
@@ -1281,9 +1294,14 @@ def do_find_emails(cid, lane, keys):
             + (f". {skipped} emails were already on the contacted record and were left off" if skipped else ""))
         new_ready = [l["key"] for l in rows if l.get("status") == "ready" and l.get("contacts")]
         icp = load()["clients"][cid]["icp"]
-        if new_ready and icp.get("custom_emails") and os.environ.get("ANTHROPIC_API_KEY"):
+        if new_ready and os.environ.get("ANTHROPIC_API_KEY"):
             log(f"Now writing the emails for those {len(new_ready)}")
             write_emails_into(cid, lane, new_ready, log)
+            if not icp.get("custom_emails"):
+                log("Custom emails is off for this client, so Send to Instantly will not use these written emails. "
+                    "Turn it on in ICP and settings, under Invite emails")
+        elif new_ready:
+            log("Add ANTHROPIC_API_KEY in Render to have the emails written automatically")
     except Exception as e:  # noqa: BLE001
         log(f"Stopped: {e}")
     finally:
