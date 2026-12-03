@@ -634,10 +634,11 @@ function renderLeads() {
       ? `Found because: ${why1}${ev ? `, latest <a href="${esc(ev.url)}" target="_blank" rel="noopener">${esc(ev.label.split(": ")[0])}</a>` : ""}`
       : `Found because: hiring ${esc(l.hiring_for)}${ev ? ` (<a href="${esc(ev.url)}" target="_blank" rel="noopener">job ad</a>)` : ""}${l.open_roles > 1 ? `, ${l.open_roles} roles open` : ""}`;
     const people = (l.contacts || []).map(p => `<span class="person">${esc(p.name || p.category)}${p.title ? ", " + esc(p.title) : ""} · ${esc(p.email)}${p.provider ? ` <i class="via">via ${esc(p.provider)}</i>` : ""}</span>`).join("");
-    const drafts = (l.contacts || []).filter(p => p.draft).map(p => `<details class="draft"><summary>Email to ${esc((p.name || p.category || p.email).split(" ")[0])}: ${esc(p.draft.subject)}${p.draft.edited ? ` <i class="via">edited</i>` : ""}</summary>
+    const drafts = (l.contacts || []).filter(p => p.draft).map(p => `<details class="draft"><summary>Email to ${esc((p.name || p.category || p.email).split(" ")[0])}: ${esc(p.draft.subject)}${p.draft.edited ? ` <i class="via">edited</i>` : ""}${p.draft.fallback && !p.draft.edited ? ` <i class="via">standard email, no personal line</i>` : ""}</summary>
         <input class="d-subj" value="${esc(p.draft.subject)}" aria-label="Subject">
         <textarea class="d-body" rows="9" aria-label="Email">${esc(p.draft.body)}</textarea>
         <button class="btn ghost small" data-save-draft="${esc(l.key)}" data-email="${esc(p.email)}">Save changes</button>
+        <button class="btn ghost small" data-copy-draft>Copy email</button>
         <button class="btn ghost small" data-test-draft="${esc(l.key)}" data-email="${esc(p.email)}">Send to me first</button>
         <button class="btn ghost small" data-test-inst="${esc(l.key)}" data-email="${esc(p.email)}">Send to me via Instantly</button></details>`).join("");
     const why = (l.score_reasons || []).map(r => `<li><b>${r.points.toFixed(1)}</b>/${r.max.toFixed(1)} ${esc(r.label)}: <span class="mut">${esc(r.note)}</span></li>`).join("");
@@ -665,6 +666,12 @@ function renderLeads() {
         subject: box.querySelector(".d-subj").value, body: box.querySelector(".d-body").value}});
       toast("Email saved"); loadLeads();
     } catch (e) { toast(e.message); }
+  });
+  $$("#leads [data-copy-draft]").forEach(b => b.onclick = async () => {
+    const box = b.closest("details");
+    const text = "Subject: " + box.querySelector(".d-subj").value + "\n\n" + box.querySelector(".d-body").value;
+    try { await navigator.clipboard.writeText(text); toast("Email copied"); }
+    catch (e) { const t = box.querySelector(".d-body"); t.focus(); t.select(); toast("Press Cmd+C to copy"); }
   });
   $$("#leads [data-test-inst]").forEach(b => b.onclick = async () => {
     try {
@@ -798,7 +805,7 @@ function fillSettings() {
   LISTS.forEach(f => $("#s_" + f).value = (c.icp[f] || []).join("\n"));
   NUMS.forEach(f => $("#s_" + f).value = String(c.icp[f] ?? (f.startsWith("target_") ? 100 : f === "min_score" ? 7 : f === "event_months" ? 6 : f === "max_search_usd" ? 20 : f.startsWith("weekly_goal_") ? 500 : "")));
   $("#s_auto_daily").value = c.icp.auto_daily ? "1" : "0";
-  INVITE.forEach(f => $("#s_" + f).value = c.icp[f] || (f.startsWith("invite_subject") ? "A podcast invite + {topic}" : ""));
+  INVITE.forEach(f => $("#s_" + f).value = c.icp[f] || (f.startsWith("invite_subject") ? "A podcast invite" : ""));
   $("#pvClient").innerHTML = S.clients.map(x => `<option value="${esc(x.id)}" ${x.id === S.cid ? "selected" : ""}>${esc(x.name)}</option>`).join("");
   $("#pvBox").style.display = "none"; $("#pvNext").style.display = "none"; $("#pvMsg").textContent = "";
   $("#s_custom_emails").value = c.icp.custom_emails ? "1" : "0";

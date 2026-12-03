@@ -44,8 +44,8 @@ BLANK_ICP = {
     "target_podcast": 100, "target_hiring": 100, "min_score": 7, "event_topics": [],
     "event_months": 6,
     "invite_show": "", "invite_sender": "", "invite_guests": "", "invite_ask": "Open to a quick call next week?",
-    "custom_emails": False, "research_people": True, "invite_subject": "A podcast invite + {topic}", "invite_template": "",
-    "invite_subject_hiring": "A podcast invite + {topic}", "invite_template_hiring": "",
+    "custom_emails": False, "research_people": True, "invite_subject": "A podcast invite", "invite_template": "",
+    "invite_subject_hiring": "A podcast invite", "invite_template_hiring": "",
 }
 
 # the fixed part of every invite; the AI only fills {personal_line}, {angles} and {topic}
@@ -332,6 +332,19 @@ def set_send_to_me():
     save()
 
 
+def plain_subjects():
+    """Subject is simply "A podcast invite" unless someone set their own wording."""
+    data = load()
+    if data.get("subject_v2") == 1:
+        return
+    for c in data["clients"].values():
+        for f in ("invite_subject", "invite_subject_hiring"):
+            if c["icp"].get(f, "").strip() in ("", "A podcast invite + {topic}"):
+                c["icp"][f] = "A podcast invite"
+    data["subject_v2"] = 1
+    save()
+
+
 def seed():
     data = load()
     if data["clients"]:
@@ -342,6 +355,7 @@ def seed():
         update_hiring_template()
         set_house_templates()
         set_send_to_me()
+        plain_subjects()
         return
     for s in SEEDS:
         cid = new_id()
@@ -1288,9 +1302,30 @@ def invite_facts(c, l, p):
 RESEARCH_COST = 0.05  # rough dollars for one person's web read, counted in the monthly search budget
 
 
-def build_invite(icp, l, p, subject_t=None, body_t=None):
-    """The host's fixed template with the AI written personal parts dropped in. Returns {"subject", "body"} or None."""
+STANDARD_PARTS = {"topic": "", "personal_line": "", "angles": ""}
+
+
+def drop_empty_angles(t):
+    """With no angles, the sentence just ends: "to have you on the show to talk about {angles}." becomes "to have you on the show." """
+    t = re.sub(r"[ \t]+(?:to\s+(?:talk|chat|speak)\s+(?:about|on)|about|on|around)\s+\{angles\}", "", t)
+    return t.replace("{angles}", "")
+
+
+def build_invite(icp, l, p, subject_t=None, body_t=None, parts=None):
+    """The host's fixed template with the AI written personal parts dropped in. Returns {"subject", "body"} or None.
+    With parts given (the standard fallback), no AI is called at all."""
     facts = invite_facts({"icp": icp}, l, p)
+    if parts is not None:
+        values = {"first_name": facts["first_name"] or "there", "show": icp.get("invite_show", ""),
+                  "sender": icp.get("invite_sender", ""), **parts}
+        hire = l.get("lane") == "hiring"
+        subj = icp.get("invite_subject_hiring" if hire else "invite_subject") or "A podcast invite"
+        if not parts.get("topic"):
+            subj = re.sub(r"\s*\+\s*\{topic\}", "", subj) or "A podcast invite"
+        tmpl = (icp.get("invite_template_hiring") if hire else None) or icp.get("invite_template") or DEFAULT_TEMPLATE
+        if not parts.get("angles"):
+            tmpl = drop_empty_angles(tmpl)
+        return {"subject": sources.fill_template(subj, values), "body": sources.fill_template(tmpl, values)}
     if icp.get("research_people", True):
         name = p.get("name") or l.get("name")
         bg = p.get("background")
@@ -1308,7 +1343,7 @@ def build_invite(icp, l, p, subject_t=None, body_t=None):
     values = {"first_name": facts["first_name"] or "there", "show": icp.get("invite_show", ""),
               "sender": icp.get("invite_sender", ""), **parts}
     hire = l.get("lane") == "hiring"
-    subj = icp.get("invite_subject_hiring" if hire else "invite_subject") or icp.get("invite_subject") or "A podcast invite + {topic}"
+    subj = icp.get("invite_subject_hiring" if hire else "invite_subject") or icp.get("invite_subject") or "A podcast invite"
     tmpl = (icp.get("invite_template_hiring") if hire else None) or icp.get("invite_template") or DEFAULT_TEMPLATE
     return {"subject": sources.fill_template(subject_t if subject_t is not None else subj, values),
             "body": sources.fill_template(body_t if body_t is not None else tmpl, values)}
@@ -1368,14 +1403,22 @@ def do_write_emails(cid, lane, keys):
         from concurrent.futures import ThreadPoolExecutor
         done = failed = 0
         with ThreadPoolExecutor(max_workers=4) as pool:
-            for f in [pool.submit(one, j) for j in jobs]:
+            futs = [pool.submit(one, j) for j in jobs]
+            futs_who = {id(f): (j[1].get("name") or j[0].get("name") or j[0].get("company") or "one lead") for f, j in zip(futs, jobs)}
+            futs_job = {id(f): j for f, j in zip(futs, jobs)}
+            for f in futs:
                 try:
                     (l, p), d = f.result()
                 except sources.SourceError as e:
-                    failed += 1
+                    l, p = futs_job[id(f)]
+                    who = futs_who.get(id(f), "one lead")
                     if alerts.check("Anthropic", e):
                         log("The Anthropic account is out of credit, so writing stopped")
                         break
+                    # never leave someone without an email: fall back to the standard version with no personal line
+                    p["draft"] = {**build_invite(c["icp"], l, p, parts=STANDARD_PARTS), "written": now(), "fallback": True}
+                    failed += 1
+                    log(f"Used the standard email for {who}, the personal line could not be written ({str(e)[:160]})")
                     continue
                 if d is None:
                     log("Add ANTHROPIC_API_KEY in Render to write emails")
@@ -1383,7 +1426,7 @@ def do_write_emails(cid, lane, keys):
                 p["draft"] = {**d, "written": now()}
                 done += 1
         save()
-        log(f"Done. {plural_s(done, 'email')} written" + (f", {failed} failed, try those again" if failed else "")
+        log(f"Done. {plural_s(done, 'personal email')} written" + (f", {failed} on the standard email. Tick those and press Write emails to try the personal version again" if failed else "")
             + ". Read them on each lead card before sending")
     except Exception as e:  # noqa: BLE001
         log(f"Stopped: {e}")
