@@ -292,16 +292,31 @@ def me():
 
 # ------------------------------------------------------------------ helpers
 
+class ClientNotFound(Exception):
+    pass
+
+
 def client_or_404(cid):
     c = load()["clients"].get(cid)
     if not c:
-        raise LookupError(cid)
+        raise ClientNotFound(cid)
     return c
 
 
-@app.errorhandler(LookupError)
+@app.errorhandler(ClientNotFound)
 def not_found(_):
     return jsonify(error="Client not found"), 404
+
+
+@app.errorhandler(Exception)
+def api_error(e):
+    """Any other failure in an API call says what actually went wrong, instead of a blank error page.
+    (A missing key used to be reported as "Client not found", which hid the real problem.)"""
+    from werkzeug.exceptions import HTTPException
+    if isinstance(e, HTTPException):
+        return e
+    app.logger.exception("API error")
+    return jsonify(error=f"Something broke: {type(e).__name__} {str(e)[:200]}"), 500
 
 
 def public_client(c):
@@ -552,7 +567,8 @@ class Wallet:
     def add(self, cost):
         data = load()
         m = time.strftime("%Y-%m")
-        data.setdefault("spend", {})[m] = round(data["spend"].get(m, 0.0) + cost, 2)
+        spend = data.setdefault("spend", {})  # the right hand side runs first, so make sure the key exists before reading it
+        spend[m] = round(spend.get(m, 0.0) + cost, 2)
         save()
 
 
