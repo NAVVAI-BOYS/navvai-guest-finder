@@ -322,6 +322,8 @@ body:not(.running) .log::after{display:none}
 .listbar{backdrop-filter:blur(8px);background:rgba(255,255,255,.88)}
 .filters button.on{box-shadow:0 2px 8px rgba(11,25,44,.25)}
 .lanetabs>button.on{box-shadow:0 2px 10px rgba(11,25,44,.25)}
+.logwrap{position:relative}
+#stopBtn{position:absolute;top:6px;right:10px;z-index:3;background:#C0392B;box-shadow:0 2px 10px rgba(192,57,43,.4)}
 @media (prefers-reduced-motion: reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 @media(max-width:820px){.livepill{display:none}header .btn.ghost{margin-left:auto}.ring{width:64px;height:64px}.scorebox{align-items:flex-start}}
 </style>
@@ -378,7 +380,7 @@ body:not(.running) .log::after{display:none}
         <div class="srcs" data-srcs="hiring"></div>
       </div>
     </div>
-    <div class="log" id="log"></div>
+    <div class="logwrap"><button class="btn small danger" id="stopBtn" type="button" style="display:none">Stop</button><div class="log" id="log"></div></div>
 
     <div class="searchbar"><input id="q" type="search" placeholder="Search for who replied: paste their email, name or company" aria-label="Search leads"><span class="mut" id="qMsg"></span></div>
     <div class="lanetabs" id="laneTabs"></div>
@@ -667,7 +669,7 @@ function renderTop() {
       .map(([l, v]) => `<div class="stat"><b data-count="${v}">${v.toLocaleString()}</b><span>${l}</span></div>`).join("");
     $$(`[data-stats="${lane}"] b[data-count]`).forEach(countUp);
     const list = lane === "podcast"
-      ? [["Apple Podcasts", src.apple], ["Feed guest tags", true], ["Podcast Index", src.podcastindex], ["YouTube", src.youtube], ["AI guest reading", src.ai], ["Event speakers (AI web search)", src.ai]]
+      ? [["Apple Podcasts", src.apple], ["Feed guest tags", true], ["Podcast Index", src.podcastindex], ["YouTube", src.youtube], ["AI guest reading", src.ai], [src.serper ? "Event speakers (Google search, cheap)" : "Event speakers (AI web search, costly)", src.ai]]
       : [["LinkedIn jobs", src.apify], ["Adzuna", src.adzuna], ["Reed (UK)", src.reed], [`Careers pages (${(c.icp.watch_companies || []).length})`, (c.icp.watch_companies || []).length > 0]];
     $(`[data-srcs="${lane}"]`).innerHTML = list.map(([n2, on]) => `<span class="src ${on ? "on" : ""}" title="${on ? "On" : "Off: add its key in Render"}">${on ? "" : "○ "}${n2}</span>`).join("");
     if (S.amtFor !== c.id) { $(`[data-amt="${lane}"]`).value = String(c.icp[`target_${lane}`] || 100); }
@@ -722,6 +724,7 @@ function selectLane(lane) {
 // ---------------------------------------------------------------- runs
 function setRunning(on) {
   document.body.classList.toggle("running", !!on);
+  $("#stopBtn").style.display = on ? "" : "none"; $("#stopBtn").disabled = false; $("#stopBtn").textContent = "Stop";
   const lp = $("#livePill"); if (lp) lp.querySelector("b").textContent = on ? "Running" : "Live";
   $$("[data-run]").forEach(b => b.disabled = on);
   $("#findBtn").disabled = on; $("#sendBtn").disabled = on; $("#sendTestBtn").disabled = on; $("#writeBtn").disabled = on; $("#rescoreBtn").disabled = on;
@@ -734,6 +737,10 @@ $$("[data-run]").forEach(b => b.onclick = async () => {
     startPoll("Finding " + ({podcast: "podcast guests and speakers", hiring: "hiring companies"})[lane]);
   } catch (e) { toast(e.message); }
 });
+$("#stopBtn").onclick = async () => {
+  try { await api(`/api/clients/${S.cid}/stop`, {method: "POST"}); $("#stopBtn").disabled = true; $("#stopBtn").textContent = "Stopping"; }
+  catch (e) { toast(e.message); }
+};
 function startPoll(first) { setRunning(true); $("#log").style.display = "block"; $("#log").textContent = first; pollRun(); }
 function pollRun() {
   clearTimeout(S.poll);
@@ -1027,7 +1034,7 @@ function fillSettings() {
   const c = client(); if (!c) return;
   $("#s_name").value = c.name; $("#s_summary").value = c.icp.summary || "";
   LISTS.forEach(f => $("#s_" + f).value = (c.icp[f] || []).join("\n"));
-  NUMS.forEach(f => $("#s_" + f).value = String(c.icp[f] ?? (f.startsWith("target_") ? 100 : f === "min_score" ? 7 : f === "event_months" ? 6 : f === "max_search_usd" ? 20 : f.startsWith("weekly_goal_") ? 500 : "")));
+  NUMS.forEach(f => $("#s_" + f).value = String(c.icp[f] ?? (f.startsWith("target_") ? 100 : f === "min_score" ? 7 : f === "event_months" ? 6 : f === "max_search_usd" ? 8 : f.startsWith("weekly_goal_") ? 500 : "")));
   $("#s_auto_daily").value = c.icp.auto_daily ? "1" : "0";
   INVITE.forEach(f => $("#s_" + f).value = c.icp[f] || (f.startsWith("invite_subject") ? "A podcast invite + {topic}" : ""));
   $("#pvClient").innerHTML = S.clients.map(x => `<option value="${esc(x.id)}" ${x.id === S.cid ? "selected" : ""}>${esc(x.name)}</option>`).join("");

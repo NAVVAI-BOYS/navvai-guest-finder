@@ -388,6 +388,8 @@ PLACES = {"us": ["", "New York", "California", "Texas", "Chicago", "Boston", "Fl
           "gb": ["", "London", "Manchester", "Birmingham", "Leeds", "Bristol", "Edinburgh", "Glasgow"],
           "ca": ["", "Toronto", "Vancouver", "Montreal", "Calgary"]}
 COST_PER_SEARCH = 0.12  # rough dollars for one AI web search round on one topic
+CHEAP_PER_SEARCH = 0.001  # one Google search through Serper
+CHEAP_PER_PAGE = 0.004  # one short AI read of an event page
 
 
 class SpeakerSearch:
@@ -416,19 +418,30 @@ class SpeakerSearch:
         if not self.jobs:
             self.stopped = "every event type and city has been searched for these topics"
             return None
-        if self.spent + COST_PER_SEARCH * size > self.budget:
+        cheap = bool(os.environ.get("SERPER_API_KEY"))
+        est = (CHEAP_PER_SEARCH + 4 * CHEAP_PER_PAGE) * size if cheap else COST_PER_SEARCH * size
+        if self.spent + est > self.budget:
             self.stopped = f"the event search spend cap of ${self.budget:g} for this run was reached"
             return None
-        if self.wallet and not self.wallet.ok(COST_PER_SEARCH * size):
+        if self.wallet and not self.wallet.ok(est):
             self.stopped = f"the monthly search budget of ${self.wallet.cap:g} across all clients is used up"
             return None
         batch, self.jobs = self.jobs[:size], self.jobs[size:]
         self.round += 1
         where_default = ", ".join(sources.COUNTRY_NAMES.get(c, c) for c in self.countries)
 
+        pages_read = [0]
+        if not hasattr(self, "seen_urls"):
+            self.seen_urls = set()
+
         def one(job):
             t, a, pl = job
-            return t, sources.claude_find_speakers(t, [pl] if pl else self.countries, self.months, 5, a, set(self.seen_events))
+            if cheap:
+                rows, n = sources.cheap_find_speakers(t, self.countries, a, pl, self.icp.get("summary", ""), 4, self.seen_urls)
+                pages_read[0] += n
+                return t, rows
+            return t, sources.claude_find_speakers(t, [pl] if pl else self.countries, self.months, 5, a, set(self.seen_events),
+                                                   self.icp.get("summary", ""))
 
         from concurrent.futures import ThreadPoolExecutor
         raw = []
@@ -445,9 +458,10 @@ class SpeakerSearch:
                     self.stopped = "ANTHROPIC_API_KEY is not set in Render"
                     return None
                 raw += [{**r, "topic": t} for r in got]
-        self.spent += COST_PER_SEARCH * len(batch)
+        cost = (CHEAP_PER_SEARCH * len(batch) + CHEAP_PER_PAGE * pages_read[0]) if cheap else COST_PER_SEARCH * len(batch)
+        self.spent += cost
         if self.wallet:
-            self.wallet.add(COST_PER_SEARCH * len(batch))
+            self.wallet.add(cost)
         self.seen_events.update(r["event"] for r in raw if r.get("event"))
         leads = self._check(raw)
         new = [l for l in leads if l["key"] not in self.seen_people]

@@ -570,7 +570,7 @@ NOTES FROM THE TEAM:
     return out
 
 
-def claude_find_speakers(topic, countries, months=6, max_searches=5, angle="conferences, summits, chapter events, webinars and panels", skip_events=None):
+def claude_find_speakers(topic, countries, months=6, max_searches=5, angle="conferences, summits, chapter events, webinars and panels", skip_events=None, icp_summary=""):
     """Claude searches the web for events on a topic and lists their named speakers with the page that names them.
     Returns a list of {name, title, company, website, event, date, url}. Every row is checked against its page later."""
     key = os.environ.get("ANTHROPIC_API_KEY")
@@ -578,6 +578,11 @@ def claude_find_speakers(topic, countries, months=6, max_searches=5, angle="conf
         return None
     model = os.environ.get("ANTHROPIC_SEARCH_MODEL", os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5"))
     where = ", ".join(COUNTRY_NAMES.get(c, c) for c in countries) or "anywhere"
+    fit = ""
+    if icp_summary:
+        fit = ("\nWe only want speakers who fit this: " + icp_summary.strip()[:400] +
+               "\nPick events where those people speak, and list only speakers who are founders, owners, CEOs or senior leaders "
+               "at companies like that. Leave out academics, government staff, journalists, investors, consultants and staff of very large corporations.\n")
     skip = ""
     if skip_events:
         skip = "\nAlready covered, so find different events: " + "; ".join(sorted(skip_events)[:60]) + "\n"
@@ -588,7 +593,7 @@ Never guess a name, title, company or link.
 Return only a JSON array of objects with these keys:
 "name", "title", "company", "website" (the speaker's company website if the page shows it, else ""),
 "event" (event name), "date" (YYYY-MM-DD or ""), "url" (the page that names the speaker).
-Up to 60 speakers. Leave out organisers and sponsors who are not speaking.{skip}"""
+Up to 60 speakers. Leave out organisers and sponsors who are not speaking.{skip}{fit}"""
     data = fetch_json("https://api.anthropic.com/v1/messages",
                       data={"model": model, "max_tokens": 6000,
                             "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": int(max_searches)}],
@@ -614,8 +619,97 @@ Up to 60 speakers. Leave out organisers and sponsors who are not speaking.{skip}
     return out
 
 
+# ---------------------------------------------------------------- cheap event search: Google results plus a short AI read
+
+SHORT_ANGLE = {"industry conferences and summits": "conference speakers", "association and chapter events, meetups and roundtables": "chapter event speakers",
+               "webinars and virtual summits": "webinar speakers", "trade shows and expos with speaker lineups": "expo speakers",
+               "panels and fireside chats": "panel speakers", "investor, accelerator and university events with speakers": "summit panelists",
+               "awards events and keynote lineups": "keynote speakers", "local business events and breakfast briefings": "business breakfast speakers",
+               "user conferences and customer events run by software companies": "user conference speakers",
+               "leadership forums and executive dinners": "leadership forum speakers", "podcast and media live events": "live event speakers",
+               "virtual roundtables and online masterclasses": "roundtable speakers"}
+
+
+def serper_search(query, num=10):
+    """Google results through Serper: [{title, link, snippet}]. About $0.001 a search. None without a key."""
+    key = os.environ.get("SERPER_API_KEY")
+    if not key:
+        return None
+    d = fetch_json("https://google.serper.dev/search", data={"q": query, "num": num},
+                   headers={"X-API-KEY": key, "Content-Type": "application/json"}, timeout=30)
+    return [{"title": r.get("title", ""), "link": r.get("link", ""), "snippet": r.get("snippet", "")}
+            for r in d.get("organic", []) if r.get("link", "").startswith("http")]
+
+
+def claude_names_from_page(text, url, icp_summary=""):
+    """A short, cheap AI read of one event page: the named speakers on it, filtered to the ICP. No web search."""
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key or not text:
+        return []
+    model = os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5")
+    fit = f"Only list speakers who could fit this: {icp_summary.strip()[:300]}. " if icp_summary else ""
+    prompt = (f"This is the text of an event page ({url}). List the named speakers on it. {fit}"
+              "Only founders, owners, CEOs or senior leaders; leave out academics, government, journalists, investors, consultants, "
+              "very large corporations, organisers and sponsors. Only names that appear in the text. "
+              'Return only a JSON array of {"name","title","company","event","date"} (date YYYY-MM-DD or ""). [] if none.\n\nPAGE\n'
+              + text[:9000])
+    data = fetch_json("https://api.anthropic.com/v1/messages",
+                      data={"model": model, "max_tokens": 4000, "messages": [{"role": "user", "content": prompt}]},
+                      headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=90)
+    out = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+    m = re.search(r"\[.*\]", out, re.S)
+    try:
+        rows = json.loads(m.group(0)) if m else []
+    except ValueError:
+        rows = []
+    return [{"name": str(r.get("name", "")).strip(), "title": str(r.get("title", "")).strip(),
+             "company": str(r.get("company", "")).strip(), "website": "", "event": str(r.get("event", "")).strip(),
+             "date": str(r.get("date", "")).strip()[:10], "url": url}
+            for r in rows if isinstance(r, dict) and str(r.get("name", "")).strip()]
+
+
+def cheap_find_speakers(topic, countries, angle, place="", icp_summary="", pages=4, skip_urls=None):
+    """Event speakers found the cheap way: one Google search, then the top event pages read for names.
+    Returns (rows, pages_read). Pages already read in this run are skipped."""
+    year = time.strftime("%Y")
+    where = place or ", ".join(COUNTRY_NAMES.get(c, c) for c in countries)
+    q = f'"{topic}" {SHORT_ANGLE.get(angle, "speakers")} {where} {year}'
+    hits = serper_search(q) or []
+    skip = skip_urls if skip_urls is not None else set()
+    junk = ("linkedin.com", "youtube.com", "facebook.com", "twitter.com", "x.com", "instagram.com", "wikipedia.org", "reddit.com")
+    rows, read = [], 0
+    for h in hits:
+        if read >= pages:
+            break
+        u = h["link"]
+        if u in skip or any(j in u for j in junk):
+            continue
+        skip.add(u)
+        try:
+            txt = page_text(u)
+        except SourceError:
+            continue
+        if len(txt) < 400 or "speaker" not in txt.lower():
+            continue
+        read += 1
+        rows += claude_names_from_page(txt, u, icp_summary)
+    return rows, read
+
+
+_PAGE_CACHE = {}
+
+
 def page_text(url):
-    """Plain text of any web page, for checking a speaker's name is really on it."""
+    """Plain text of any web page, for checking a speaker's name is really on it. Kept briefly so a page is fetched once."""
+    if url in _PAGE_CACHE:
+        return _PAGE_CACHE[url]
+    if len(_PAGE_CACHE) > 400:
+        _PAGE_CACHE.clear()
+    _PAGE_CACHE[url] = _page_text(url)
+    return _PAGE_CACHE[url]
+
+
+def _page_text(url):
     raw = fetch(url, timeout=15).decode("utf-8", "replace")
     raw = re.sub(r"(?is)<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", raw)
     return clean_html(raw)

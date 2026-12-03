@@ -40,7 +40,7 @@ BLANK_ICP = {
     "summary": "", "countries": ["us"], "industries": [], "titles": [], "podcast_topics": [], "hiring_roles": [],
     "exclude": [], "exclude_hiring": ["recruitment", "recruiting", "staffing", "talent solutions", "headhunter"],
     "min_shows": 1, "lookback_days": 365, "max_shows": 300, "min_employees": 0, "max_employees": 0,
-    "max_jobs_per_search": 100, "max_usd": 2, "host_names": [], "auto_daily": False, "weekly_goal_podcast": 500, "weekly_goal_hiring": 500, "max_search_usd": 20, "watch_companies": [],
+    "max_jobs_per_search": 100, "max_usd": 2, "host_names": [], "auto_daily": False, "weekly_goal_podcast": 500, "weekly_goal_hiring": 500, "max_search_usd": 8, "watch_companies": [],
     "target_podcast": 100, "target_hiring": 100, "min_score": 7, "event_topics": [],
     "event_months": 6,
     "invite_show": "", "invite_sender": "", "invite_guests": "", "invite_ask": "Open to a quick call next week?",
@@ -335,6 +335,18 @@ def set_send_to_me():
 NAVVAI_LEAD_TEST = "ce964527-65f9-41ea-b37a-e943286f5407"
 
 
+def lower_search_cap():
+    """Event search cap per run down from $20 to $8, for clients still on the old default."""
+    data = load()
+    if data.get("cap_v2") == 1:
+        return
+    for c in data["clients"].values():
+        if float(c["icp"].get("max_search_usd") or 20) == 20:
+            c["icp"]["max_search_usd"] = 8
+    data["cap_v2"] = 1
+    save()
+
+
 def navvai_custom_on():
     """Navvai sends a written email per person, so custom emails is on."""
     data = load()
@@ -399,6 +411,7 @@ def seed():
         topic_subjects()
         set_lead_test()
         navvai_custom_on()
+        lower_search_cap()
         return
     for s in SEEDS:
         cid = new_id()
@@ -693,6 +706,7 @@ def state():
                             "ai": bool(os.environ.get("ANTHROPIC_API_KEY")),
                             "podcastindex": bool(os.environ.get("PODCASTINDEX_KEY") and os.environ.get("PODCASTINDEX_SECRET")),
                             "youtube": bool(os.environ.get("YOUTUBE_API_KEY")),
+                            "serper": bool(os.environ.get("SERPER_API_KEY")),
                             "reed": bool(os.environ.get("REED_API_KEY")),
                             "emails": bool(os.environ.get("ANYMAILFINDER_API_KEY") or os.environ.get("PROSPEO_API_KEY")),
                             "prospeo": bool(os.environ.get("PROSPEO_API_KEY")),
@@ -907,7 +921,19 @@ def find_until_target(cid, icp, people, log, run_id=None):
     search = lanes.SpeakerSearch(icp, log, icp.get("host_names"), Wallet())
     if run_id:
         save_progress(cid, people, floor, want, run_id, is_new)
+    start_good = good
+    max_cpl = float(os.environ.get("EVENT_MAX_COST_PER_LEAD", "1.5"))
     while good < want:
+        if RUNS.get(cid, {}).get("stop"):
+            log(f"Stopped by you at {good} of {want}. Everyone found so far is kept")
+            break
+        if search.round >= 3:
+            got_here = good - start_good
+            if search.spent / max(got_here, 0.5) > max_cpl:
+                log(f"Stopped the event search at {good} of {want}: it found {got_here} people who fit for ${search.spent:.2f}, "
+                    f"more than ${max_cpl:g} each, so it is not worth spending more today. "
+                    "To get more fits, tighten the event topics in ICP and settings")
+                break
         batch = search.next_round()
         if batch is None:
             log(f"Stopped searching at {good} of {want}: {search.stopped}")
@@ -946,7 +972,7 @@ def do_run(cid, which, amount=None):
             log("Podcast guests: searching shows")
             people = lanes.run_podcast(icp, log, icp.get("host_names"))
             results += find_until_target(cid, icp, people, log, run_id)
-        if "hiring" in which:
+        if "hiring" in which and not RUNS.get(cid, {}).get("stop"):
             log("Hiring: pulling job ads")
             results += lanes.run_hiring(icp, log)
         data = load()
@@ -1156,6 +1182,18 @@ if os.environ.get("AUTO_RUNS", "1") == "1":
     threading.Thread(target=balance_loop, daemon=True).start()
 
 # ------------------------------------------------------------------ leads
+
+
+@app.post("/api/clients/<cid>/stop")
+def stop_run(cid):
+    """Ask the run to stop after the step it is on. What it found so far is kept."""
+    client_or_404(cid)
+    r = RUNS.get(cid)
+    if not r or not r.get("running"):
+        return jsonify(error="Nothing is running"), 400
+    r["stop"] = True
+    r["log"].append(f"{time.strftime('%H:%M:%S')} Stopping after this step. Everything found so far is kept")
+    return jsonify(ok=True)
 
 
 @app.get("/api/clients/<cid>/leads")
