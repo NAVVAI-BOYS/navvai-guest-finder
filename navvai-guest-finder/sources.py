@@ -722,7 +722,9 @@ Use only the facts below. Never invent a fact, a quote, a number or an opinion t
 
 Return only JSON with these keys:
 "topic": 2 to 7 words naming the specific thing you are referencing, for the subject line "A podcast invite + <topic>". For example "your Enterprise Thought Leadership episode", "your talk at SaaStr", "your move from Oracle to founder". Never about hiring, a job ad or a role they are filling.
-"personal_line": one or two sentences that make them feel picked: something specific from their own experience (a past company, a move they made, something they built or said) and why that is exactly why we want them on the show. Use their background facts first. Only if there are none, use the episode, talk or what their company does. Written as the host, first person plural is fine. Warm and genuine, never gushing.
+"experience_line": one short sentence, under 25 words, on something specific from their own experience (a past company, a move they made, something they built or said). Use their background facts first. Only if there are none, use the episode, talk or what their company does. Example: "We noticed your years of product work at Google and Shopify, and how you now run operations at Ema."
+"why_line": one short sentence, under 25 words, on why that is exactly why we want them on the show. It starts a new paragraph, so it must read on its own. Example: "That is exactly why we want you on the show, since your piece argues AI projects live or die on how the work is redesigned."
+Both written as the host, first person plural is fine. Warm and genuine, never gushing. Two separate sentences, never joined into one long one.
 "angles": two or three things we would love them to talk about, as one short phrase list joined with commas and "and", fitting their work. No full stop at the end.
 
 Rules: plain everyday words, short. No links. No hyphens, en dashes or em dashes. No buzzwords. Never use "stood out", "caught my eye", "reach out", "leverage" or "synergy". Never use their company name in the topic."""
@@ -736,7 +738,7 @@ def claude_write_parts(facts):
         return None
     model = os.environ.get("ANTHROPIC_WRITER_MODEL", os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5"))
     lines = "\n".join(f"{k}: {v}" for k, v in facts.items() if v)
-    ask = (PARTS_RULES + "\n\nIf the facts are thin, still write all three from their title and company. "
+    ask = (PARTS_RULES + "\n\nIf the facts are thin, still fill every key from their title and company. "
            "Always answer, never ask for more information.\n\nFACTS\n" + lines +
            '\n\nReply with the JSON object only, starting with { and ending with }.')
     last = ""
@@ -762,13 +764,16 @@ def _parse_parts(text):
             out = json.loads(m.group(0))
         except ValueError:
             out = {}
-    if not isinstance(out, dict) or not out.get("personal_line"):
+    if not isinstance(out, dict) or not (out.get("experience_line") or out.get("personal_line")):
         out = {}
-        for k in ("topic", "personal_line", "angles"):
+        for k in ("topic", "experience_line", "why_line", "personal_line", "angles"):
             mm = re.search(rf'"?{k}"?\s*[:=]\s*"?(.+?)"?\s*(?:,\s*)?(?:\n|$)', text, re.I)
             if mm:
                 out[k] = mm.group(1).strip().strip('"')
-    parts = {k: clean_invite(str(out.get(k, ""))) for k in ("topic", "personal_line", "angles")}
+    exp, why = clean_invite(str(out.get("experience_line", ""))), clean_invite(str(out.get("why_line", "")))
+    personal = "\n\n".join(x for x in (exp, why) if x) or clean_invite(str(out.get("personal_line", "")))
+    parts = {"topic": clean_invite(str(out.get("topic", ""))), "personal_line": personal,
+             "angles": clean_invite(str(out.get("angles", "")))}
     return parts if parts["personal_line"] else None
 
 
