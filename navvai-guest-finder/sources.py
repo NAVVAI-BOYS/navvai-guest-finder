@@ -367,7 +367,7 @@ def fetch_site(domain):
 INSTANTLY = "https://api.instantly.ai/api/v2"
 
 
-def instantly_add_lead(api_key, campaign_id, lead):
+def instantly_add_lead(api_key, campaign_id, lead, full=False):
     """lead: {email, first_name, last_name, company_name, website, custom_variables}. Returns the created lead id.
     custom_variables carries the written email ({"subject", "email_body"}) that the campaign template drops in."""
     body = {"campaign": campaign_id, "email": lead["email"],
@@ -377,7 +377,7 @@ def instantly_add_lead(api_key, campaign_id, lead):
     if lead.get("custom_variables"):
         body["custom_variables"] = lead["custom_variables"]
     data = fetch_json(f"{INSTANTLY}/leads", data=body, headers={"Authorization": f"Bearer {api_key}"})
-    return data.get("id", "")
+    return data if full else data.get("id", "")
 
 
 def instantly_list_leads(api_key, campaign_id, max_pages=50):

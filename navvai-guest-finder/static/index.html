@@ -728,7 +728,7 @@ $("#sendTestBtn").onclick = async () => {
   const btn = $("#sendTestBtn"); btn.disabled = true;
   try {
     const r = await api(`/api/clients/${S.cid}/send-test`, {method: "POST", json: {keys: [...S.sel]}});
-    toast(`${plural(r.sent, "email")} put in the test campaign. Preview them in Instantly, nothing was sent` + (r.not_written ? `. ${r.not_written} skipped with no written email yet` : "") + (r.failed.length ? `. ${r.failed.length} failed: ${r.failed[0].error}` : ""));
+    toast(`${plural(r.sent, "email")} confirmed in the test campaign` + (r.sent ? ". Preview them in Instantly, nothing was sent" : "") + (r.missing.length ? `. ${r.missing.length} accepted by Instantly but not in the campaign (${r.missing.slice(0, 3).join(", ")}). They are probably already in another campaign, so delete them there and try again` : "") + (r.not_written ? `. ${r.not_written} skipped with no written email yet` : "") + (r.failed.length ? `. ${r.failed.length} failed: ${r.failed[0].error}` : "") + (r.checked ? "" : ". Could not double check the campaign"));
   } catch (e) { toast(e.message); }
   btn.disabled = false;
 };

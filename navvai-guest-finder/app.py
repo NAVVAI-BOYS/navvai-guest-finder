@@ -1624,7 +1624,7 @@ def send_test_campaign(cid):
     if not keys:
         return jsonify(error="Tick the leads to send to the test campaign first"), 400
     leads = load()["leads"].get(cid, {})
-    sent, failed, unwritten = 0, [], 0
+    sent, failed, unwritten, pushed = 0, [], 0, []
     for k in keys:
         l = leads.get(k)
         if not l:
@@ -1635,16 +1635,33 @@ def send_test_campaign(cid):
                 continue
             first, last = split_name(p.get("name", ""))
             try:
-                sources.instantly_add_lead(key, camp, {
+                got = sources.instantly_add_lead(key, camp, {
                     "email": p["email"], "first_name": first, "last_name": last,
                     "company_name": l.get("company", ""), "website": l.get("domain", ""), "skip_if_in_workspace": False,
-                    "custom_variables": {"subject": p["draft"]["subject"], "email_body": sources.invite_html(p["draft"]["body"])}})
-                sent += 1
+                    "custom_variables": {"subject": p["draft"]["subject"], "email_body": sources.invite_html(p["draft"]["body"])}},
+                    full=True)
             except sources.SourceError as e:
                 failed.append({"email": p["email"], "error": str(e)[:160]})
                 if len(failed) >= 3 and not sent:
                     break
-    return jsonify(sent=sent, failed=failed, not_written=unwritten)
+                continue
+            got = got if isinstance(got, dict) else {}
+            where = got.get("campaign") or got.get("campaign_id")
+            if where and where != camp:
+                failed.append({"email": p["email"], "error": f"Instantly kept them in another campaign ({where}) instead of the test one"})
+                continue
+            sent += 1
+            pushed.append(p["email"].lower())
+    # check Instantly really holds them, rather than trusting the reply
+    missing = []
+    if pushed:
+        try:
+            have = {(x.get("email") or "").lower() for x in sources.instantly_list_leads(key, camp, max_pages=10)}
+            missing = [e for e in pushed if e not in have]
+        except sources.SourceError:
+            missing = None
+    return jsonify(sent=sent - len(missing or []), failed=failed, not_written=unwritten, missing=missing or [],
+                   checked=missing is not None)
 
 
 @app.post("/api/clients/<cid>/send")
