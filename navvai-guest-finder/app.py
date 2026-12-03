@@ -1474,6 +1474,22 @@ def save_draft(cid):
     return jsonify(error="That email is not on this lead"), 404
 
 
+@app.post("/api/clients/<cid>/draft/test")
+def test_draft(cid):
+    """Email one written invite to yourself, exactly as it would look, before any prospect gets it."""
+    client_or_404(cid)
+    body = request.get_json(silent=True) or {}
+    l = load()["leads"].get(cid, {}).get(body.get("key", ""))
+    p = next((x for x in (l or {}).get("contacts", []) if x["email"] == body.get("email")), None)
+    if not p or not p.get("draft"):
+        return jsonify(error="Write this email first"), 400
+    try:
+        to = alerts.send_test(p["draft"]["subject"], sources.invite_html(p["draft"]["body"]), p["draft"]["body"])
+    except RuntimeError as e:
+        return jsonify(error=str(e)), 400
+    return jsonify(sent_to=to)
+
+
 @app.post("/api/clients/<cid>/send")
 def send_ready(cid):
     c = client_or_404(cid)

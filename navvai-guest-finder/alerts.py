@@ -3,6 +3,7 @@ import json
 import os
 import re
 import threading
+import urllib.error
 import urllib.request
 
 import store
@@ -66,3 +67,25 @@ def _email(service, msg):
         urllib.request.urlopen(req, timeout=15).read()
     except Exception as e:  # noqa: BLE001
         print(f"ALERT email failed: {e}", flush=True)
+
+
+def send_test(subject, html, text):
+    """Send one written invite to the alert address, so the host sees it in a real inbox first.
+    Returns the address it went to. Raises RuntimeError with a plain reason if it cannot send."""
+    key, to = os.environ.get("RESEND_API_KEY"), os.environ.get("ALERT_EMAIL")
+    if not (key and to):
+        raise RuntimeError("Add RESEND_API_KEY and ALERT_EMAIL in Render to send test emails to yourself")
+    dest = [x.strip() for x in to.split(",") if x.strip()]
+    if os.environ.get("FIXTURE_DIR"):
+        return ", ".join(dest)
+    body = {"from": os.environ.get("ALERT_FROM", "Guest Finder <onboarding@resend.dev>"), "to": dest,
+            "subject": "[Test] " + subject, "html": html, "text": text}
+    req = urllib.request.Request("https://api.resend.com/emails", data=json.dumps(body).encode(), method="POST",
+                                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(req, timeout=15).read()
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Resend refused the test email: {e.read().decode('utf-8', 'replace')[:200]}") from e
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"Could not send the test email: {e}") from e
+    return ", ".join(dest)

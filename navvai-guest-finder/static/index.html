@@ -635,7 +635,8 @@ function renderLeads() {
     const drafts = (l.contacts || []).filter(p => p.draft).map(p => `<details class="draft"><summary>Email to ${esc((p.name || p.category || p.email).split(" ")[0])}: ${esc(p.draft.subject)}${p.draft.edited ? ` <i class="via">edited</i>` : ""}</summary>
         <input class="d-subj" value="${esc(p.draft.subject)}" aria-label="Subject">
         <textarea class="d-body" rows="9" aria-label="Email">${esc(p.draft.body)}</textarea>
-        <button class="btn ghost small" data-save-draft="${esc(l.key)}" data-email="${esc(p.email)}">Save changes</button></details>`).join("");
+        <button class="btn ghost small" data-save-draft="${esc(l.key)}" data-email="${esc(p.email)}">Save changes</button>
+        <button class="btn ghost small" data-test-draft="${esc(l.key)}" data-email="${esc(p.email)}">Send to me first</button></details>`).join("");
     const why = (l.score_reasons || []).map(r => `<li><b>${r.points.toFixed(1)}</b>/${r.max.toFixed(1)} ${esc(r.label)}: <span class="mut">${esc(r.note)}</span></li>`).join("");
     return `<div class="lead ${S.sel.has(l.key) ? "sel" : ""}">
       <input type="checkbox" data-key="${esc(l.key)}" ${S.sel.has(l.key) ? "checked" : ""} aria-label="Select">
@@ -660,6 +661,12 @@ function renderLeads() {
       await api(`/api/clients/${S.cid}/draft`, {method: "POST", json: {key: b.dataset.saveDraft, email: b.dataset.email,
         subject: box.querySelector(".d-subj").value, body: box.querySelector(".d-body").value}});
       toast("Email saved"); loadLeads();
+    } catch (e) { toast(e.message); }
+  });
+  $$("#leads [data-test-draft]").forEach(b => b.onclick = async () => {
+    try {
+      const r = await api(`/api/clients/${S.cid}/draft/test`, {method: "POST", json: {key: b.dataset.testDraft, email: b.dataset.email}});
+      toast(`Test sent to ${r.sent_to}. Save any changes first, it sends the saved version`);
     } catch (e) { toast(e.message); }
   });
   $$("#leads input[data-key]").forEach(cb => cb.onchange = () => { cb.checked ? S.sel.add(cb.dataset.key) : S.sel.delete(cb.dataset.key); renderLeads(); });
