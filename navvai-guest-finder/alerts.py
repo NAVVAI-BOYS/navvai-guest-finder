@@ -62,7 +62,8 @@ def _email(service, msg):
             "subject": f"Guest Finder: {service} needs attention",
             "text": f"{msg}\n\nTop up or check it here: {SERVICES.get(service, '')}\n\nSent by the Navvai Guest Finder."}
     req = urllib.request.Request("https://api.resend.com/emails", data=json.dumps(body).encode(), method="POST",
-                                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+                                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                                          "User-Agent": "NavvaiGuestFinder/1.0 (+https://navvai.com)"})
     try:
         urllib.request.urlopen(req, timeout=15).read()
     except Exception as e:  # noqa: BLE001
@@ -81,7 +82,8 @@ def send_test(subject, html, text):
     body = {"from": os.environ.get("ALERT_FROM", "Guest Finder <onboarding@resend.dev>"), "to": dest,
             "subject": "[Test] " + subject, "html": html, "text": text}
     req = urllib.request.Request("https://api.resend.com/emails", data=json.dumps(body).encode(), method="POST",
-                                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+                                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                                          "User-Agent": "NavvaiGuestFinder/1.0 (+https://navvai.com)"})
     try:
         urllib.request.urlopen(req, timeout=15).read()
     except urllib.error.HTTPError as e:

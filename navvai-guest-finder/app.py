@@ -1164,6 +1164,15 @@ def do_find_emails(cid, lane, keys):
 
     try:
         rows = _pick(cid, lane, keys, ("new", "exported"))
+        # never spend credits twice: a lead that already has an email, or was already sent, is left alone
+        has = [l for l in rows if any(p.get("email") for p in l.get("contacts", [])) or l.get("status") == "contacted"]
+        rows = [l for l in rows if l not in has]
+        if has:
+            log(f"Skipped {plural_s(len(has), 'lead')} that already {'has' if len(has) == 1 else 'have'} an email, so no credits were used on "
+                + ("it" if len(has) == 1 else "them"))
+        if not rows:
+            log("Nothing to look up")
+            return
         use_prospeo = lane in PERSON_LANES and bool(os.environ.get("PROSPEO_API_KEY"))
         has_amf = bool(os.environ.get("ANYMAILFINDER_API_KEY"))
         log(f"Finding emails for {len(rows)} {dict(podcast='guests', speakers='speakers', hiring='companies')[lane]} with "
@@ -1270,6 +1279,11 @@ def do_find_emails(cid, lane, keys):
                 f"{tally.get('Anymailfinder', 0)} by Anymailfinder (last resort)")
         log(f"Done. {got} of {len(rows)} have a verified email and are ready to send"
             + (f". {skipped} emails were already on the contacted record and were left off" if skipped else ""))
+        new_ready = [l["key"] for l in rows if l.get("status") == "ready" and l.get("contacts")]
+        icp = load()["clients"][cid]["icp"]
+        if new_ready and icp.get("custom_emails") and os.environ.get("ANTHROPIC_API_KEY"):
+            log(f"Now writing the emails for those {len(new_ready)}")
+            write_emails_into(cid, lane, new_ready, log)
     except Exception as e:  # noqa: BLE001
         log(f"Stopped: {e}")
     finally:
@@ -1421,6 +1435,16 @@ def do_write_emails(cid, lane, keys):
         lines.append(f"{time.strftime('%H:%M:%S')} {m}")
 
     try:
+        write_emails_into(cid, lane, keys, log)
+    except Exception as e:  # noqa: BLE001
+        log(f"Stopped: {e}")
+    finally:
+        RUNS[cid]["running"] = False
+
+
+def write_emails_into(cid, lane, keys, log):
+    """Write the invite for each chosen lead, logging to the run already open."""
+    if True:
         c = load()["clients"][cid]
         # writing is harmless, so sent leads can be drafted too, to preview the wording
         rows = [l for l in _pick(cid, lane, keys, ("ready",)) if l.get("contacts") and l["status"] in ("ready", "contacted")]
@@ -1459,10 +1483,6 @@ def do_write_emails(cid, lane, keys):
         save()
         log(f"Done. {plural_s(done, 'personal email')} written" + (f", {failed} on the standard email. Tick those and press Write emails to try the personal version again" if failed else "")
             + ". Read them on each lead card before sending")
-    except Exception as e:  # noqa: BLE001
-        log(f"Stopped: {e}")
-    finally:
-        RUNS[cid]["running"] = False
 
 
 def do_rescore(cid, lane, keys):
@@ -1611,20 +1631,24 @@ def test_draft_instantly(cid):
 
 @app.post("/api/clients/<cid>/send-test")
 def send_test_campaign(cid):
-    """Put the selected leads, with their written emails, into the paused test campaign so you can preview them in
-    Instantly. Nothing is sent, the leads stay where they are and are not marked contacted."""
+    """Send the ticked leads' written emails to you, through the Send to me campaign, so they arrive from the real
+    sending account. Each one goes to a fresh plus address (you+test...@) so Instantly never skips it.
+    Nothing goes to the leads, and they stay where they are."""
     c = client_or_404(cid)
     body = request.get_json(silent=True) or {}
     inst = c.get("instantly", {})
     key = inst.get("api_key") or os.environ.get("INSTANTLY_API_KEY", "")
-    camp = inst.get("lead_test_campaign", "")
-    if not key or not camp:
-        return jsonify(error="Add the Instantly API key and the test campaign ID in ICP and settings, under Instantly"), 400
+    test_email = (inst.get("test_email") or os.environ.get("ALERT_EMAIL", "").split(",")[0]).strip()
+    if not key or not inst.get("test_campaign") or "@" not in test_email:
+        return jsonify(error="Add the Instantly API key, the Send to me campaign ID and your email in ICP and settings, under Instantly"), 400
     keys = body.get("keys") or []
     if not keys:
-        return jsonify(error="Tick the leads to send to the test campaign first"), 400
+        return jsonify(error="Tick the leads you want sent to you first"), 400
+    user, dom = test_email.split("@", 1)
+    user = user.split("+")[0]
     leads = load()["leads"].get(cid, {})
-    sent, failed, unwritten, pushed = 0, [], 0, []
+    sent, failed, unwritten, n = 0, [], 0, 0
+    stamp = int(time.time())
     for k in keys:
         l = leads.get(k)
         if not l:
@@ -1633,35 +1657,19 @@ def send_test_campaign(cid):
             if not p.get("draft"):
                 unwritten += 1
                 continue
+            n += 1
             first, last = split_name(p.get("name", ""))
             try:
-                got = sources.instantly_add_lead(key, camp, {
-                    "email": p["email"], "first_name": first, "last_name": last,
-                    "company_name": l.get("company", ""), "website": l.get("domain", ""), "skip_if_in_workspace": False,
-                    "custom_variables": {"subject": p["draft"]["subject"], "email_body": sources.invite_html(p["draft"]["body"])}},
-                    full=True)
+                sources.instantly_add_lead(key, inst["test_campaign"], {
+                    "email": f"{user}+test{stamp}{n}@{dom}", "first_name": first, "last_name": last,
+                    "skip_if_in_workspace": False,
+                    "custom_variables": {"subject": p["draft"]["subject"], "email_body": sources.invite_html(p["draft"]["body"])}})
+                sent += 1
             except sources.SourceError as e:
                 failed.append({"email": p["email"], "error": str(e)[:160]})
                 if len(failed) >= 3 and not sent:
                     break
-                continue
-            got = got if isinstance(got, dict) else {}
-            where = got.get("campaign") or got.get("campaign_id")
-            if where and where != camp:
-                failed.append({"email": p["email"], "error": f"Instantly kept them in another campaign ({where}) instead of the test one"})
-                continue
-            sent += 1
-            pushed.append(p["email"].lower())
-    # check Instantly really holds them, rather than trusting the reply
-    missing = []
-    if pushed:
-        try:
-            have = {(x.get("email") or "").lower() for x in sources.instantly_list_leads(key, camp, max_pages=10)}
-            missing = [e for e in pushed if e not in have]
-        except sources.SourceError:
-            missing = None
-    return jsonify(sent=sent - len(missing or []), failed=failed, not_written=unwritten, missing=missing or [],
-                   checked=missing is not None)
+    return jsonify(sent=sent, failed=failed, not_written=unwritten, to=f"{user}@{dom}")
 
 
 @app.post("/api/clients/<cid>/send")
