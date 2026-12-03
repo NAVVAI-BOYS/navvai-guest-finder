@@ -431,6 +431,143 @@ def guard():
             return jsonify(error="Please log in"), 401
 
 
+# ------------------------------------------------------------------ reply briefs
+
+def hook_token():
+    """The secret part of the reply webhook address, so only Instantly can post to it."""
+    import hashlib
+    seed = os.environ.get("HOOK_SECRET") or ADMIN_KEY or app.secret_key or "guest-finder"
+    return hashlib.sha256(("instantly-replies:" + str(seed)).encode()).hexdigest()[:24]
+
+
+def lead_kind(l):
+    if l.get("lane") == "hiring":
+        return "Hiring company"
+    if l.get("shows") and l.get("events"):
+        return "Podcast guest and event speaker"
+    return "Event speaker" if l.get("events") else "Podcast guest"
+
+
+def find_by_email(email):
+    """(client id, client, lead, contact) for an email, across every client. Falls back to the same company domain."""
+    email = (email or "").strip().lower()
+    dom = email.split("@", 1)[1] if "@" in email else ""
+    data = load()
+    by_domain = None
+    for cid, leads in data["leads"].items():
+        for l in leads.values():
+            for p in l.get("contacts", []):
+                if (p.get("email") or "").lower() == email:
+                    return cid, data["clients"].get(cid), l, p
+            if dom and not by_domain and dom == (l.get("domain") or "").lower() and dom not in FREE_MAIL:
+                by_domain = (cid, data["clients"].get(cid), l, (l.get("contacts") or [None])[0])
+    return by_domain or (None, None, None, None)
+
+
+def reply_brief(email, reply_text, campaign):
+    """Subject, html and text of the email that tells you who just replied and why they were picked."""
+    import html as _h
+    cid, c, l, p = find_by_email(email)
+    lines = []
+    if not l:
+        rec = None
+        for k, lst in load()["contacted"].items():
+            rec = next((e for e in lst if (e.get("email") or "") == email.lower()), None)
+            if rec:
+                break
+        subj = f"Reply from {email}"
+        lines.append(("Who", email))
+        lines.append(("In the app", "Not found in the lead lists"
+                      + (f". On the contacted record from {rec.get('source')} ({rec.get('date', '')[:10]})" if rec else "")))
+    else:
+        name = (p or {}).get("name") or l.get("name") or ""
+        kind = lead_kind(l)
+        subj = f"Reply: {name or l.get('company')}{', ' + l['company'] if name and l.get('company') else ''} ({kind})"
+        lines.append(("Who", ", ".join(x for x in [name, (p or {}).get("title") or l.get("title"), l.get("company")] if x)))
+        lines.append(("Email", email + ("" if (p or {}).get("email", "").lower() == email.lower() else
+                                        f" (a colleague of {(p or {}).get('email', '')}, who we emailed)")))
+        lines.append(("Type", kind + (f" for {c['name']}" if c else "")))
+        ev = (l.get("evidence") or [])
+        if l.get("lane") == "hiring":
+            lines.append(("Hiring for", (l.get("hiring_for") or "Not recorded")
+                          + (f", {l['open_roles']} roles open" if (l.get("open_roles") or 0) > 1 else "")))
+            if ev:
+                lines.append(("Job ad", ev[0].get("url", "")))
+        else:
+            why = [f"guest on {l['shows']} show{'s' if l['shows'] != 1 else ''}" if l.get("shows") else "",
+                   f"speaking at {l['events']} event{'s' if l['events'] != 1 else ''}" if l.get("events") else ""]
+            lines.append(("Found because", " and ".join(x for x in why if x) or "Not recorded"))
+            for e in ev[:3]:
+                lines.append(("", f"{e.get('label', '')} {e.get('url', '')}".strip()))
+        if l.get("what_they_do"):
+            lines.append(("What they do", l["what_they_do"]))
+        facts = [x for x in [l.get("employees") and f"{l['employees']} staff", l.get("industry"), l.get("hq"),
+                             l.get("domain")] if x]
+        if facts:
+            lines.append(("Company", ", ".join(str(x) for x in facts)))
+        if isinstance(l.get("score"), (int, float)):
+            lines.append(("Score", f"{l['score']:.1f}/10, {l.get('band', '')}"))
+        bg = (p or {}).get("background") or []
+        if bg:
+            lines.append(("Background", "; ".join(bg[:5])))
+        d = (p or {}).get("draft") or {}
+        if d:
+            lines.append(("We sent", d.get("subject", "")))
+            lines.append(("", d.get("body", "")))
+        if cid:
+            l["replied"] = now()
+            save()
+    if reply_text:
+        lines.insert(1, ("Their reply", reply_text.strip()[:1500]))
+    if campaign:
+        lines.append(("Campaign", campaign))
+    text = "\n\n".join(f"{k}: {v}" if k else v for k, v in lines)
+    html = "".join(f"<p>{'<b>' + _h.escape(k) + ':</b> ' if k else ''}{_h.escape(str(v)).replace(chr(10), '<br>')}</p>"
+                   for k, v in lines)
+    return subj, html, text
+
+
+@app.post("/hooks/instantly/<token>")
+def instantly_reply_hook(token):
+    """Instantly calls this when a lead replies. It emails you who they are, why they were found and what we sent."""
+    if not hmac.compare_digest(token, hook_token()):
+        return jsonify(error="Unknown hook"), 404
+    body = request.get_json(silent=True) or {}
+    event = str(body.get("event_type") or body.get("event") or "").lower()
+    if event and ("auto" in event or "reply" not in event):
+        return jsonify(ignored=event)
+    email = body.get("lead_email") or body.get("email") or (body.get("lead") or {}).get("email") or ""
+    if "@" not in str(email):
+        return jsonify(error="No lead email in the payload"), 400
+    reply = body.get("reply_text") or body.get("reply_text_snippet") or body.get("reply_snippet") or ""
+    camp = body.get("campaign_name") or body.get("campaign_id") or ""
+    subj, html, text = reply_brief(email, reply, camp)
+    try:
+        alerts.send_mail(subj, html, text)
+    except RuntimeError as e:
+        return jsonify(error=str(e)), 502
+    return jsonify(ok=True)
+
+
+@app.post("/api/reply-brief")
+def reply_brief_test():
+    """Send yourself the brief for an email now, to see what a reply alert looks like."""
+    email = ((request.get_json(silent=True) or {}).get("email") or "").strip()
+    if "@" not in email:
+        return jsonify(error="Paste an email address"), 400
+    subj, html, text = reply_brief(email, "", "")
+    try:
+        to = alerts.send_mail(subj, html, text)
+    except RuntimeError as e:
+        return jsonify(error=str(e)), 400
+    return jsonify(sent_to=to, subject=subj)
+
+
+@app.get("/api/hook-url")
+def hook_url():
+    return jsonify(url=request.host_url.rstrip("/").replace("http://", "https://") + f"/hooks/instantly/{hook_token()}")
+
+
 @app.post("/api/login")
 def login():
     key = (request.get_json(silent=True) or {}).get("key", "")
@@ -964,8 +1101,59 @@ def daily_loop():
             print(f"AUTO loop error: {e}", flush=True)
 
 
+# what counts as running low, before anything actually runs out
+LOW = {"Apify": float(os.environ.get("LOW_APIFY_USD", "5")),
+       "Anymailfinder": float(os.environ.get("LOW_ANYMAILFINDER_CREDITS", "200")),
+       "Prospeo": float(os.environ.get("LOW_PROSPEO_CREDITS", "100"))}
+WHAT_FOR = {"Apify": "the job search for hiring companies and the cheap email pattern check",
+            "Anymailfinder": "finding emails when the cheaper checks miss, and every hiring decision maker",
+            "Prospeo": "the second email lookup, before Anymailfinder (only when USE_PROSPEO is on)"}
+
+
+def check_balances():
+    """Raise a running low alert (shown on the site and emailed) for any account under its line. Clears it after a top up."""
+    got = sources.balances()
+    for svc, b in got.items():
+        line = LOW.get(svc)
+        if line is None:
+            continue
+        b["low"] = b["left"] < line
+        if b["low"]:
+            left = f"${b['left']:.2f}" if b["unit"] == "usd" else f"{b['left']:,.0f} credits"
+            alerts.raise_alert(svc, f"running low, {left} left ({b['note']}). It is used for {WHAT_FOR[svc]}. Top up soon.")
+        else:
+            alerts.clear_low(svc)
+    data = load()
+    data["balances"] = {"checked": now(), **got}
+    save()
+    return got
+
+
+def balance_loop():
+    time.sleep(60)
+    while True:
+        try:
+            check_balances()
+        except Exception as e:  # noqa: BLE001
+            print(f"Balance check error: {e}", flush=True)
+        time.sleep(int(os.environ.get("BALANCE_CHECK_SECONDS", "21600")))
+
+
+@app.post("/api/balances/check")
+def balances_now():
+    got = check_balances()
+    return jsonify(balances=got, low=LOW, checked=now())
+
+
+@app.get("/api/balances")
+def balances_get():
+    b = load().get("balances") or {}
+    return jsonify(balances={k: v for k, v in b.items() if k != "checked"}, checked=b.get("checked", ""), low=LOW)
+
+
 if os.environ.get("AUTO_RUNS", "1") == "1":
     threading.Thread(target=daily_loop, daemon=True).start()
+    threading.Thread(target=balance_loop, daemon=True).start()
 
 # ------------------------------------------------------------------ leads
 
@@ -978,6 +1166,33 @@ def get_leads(cid):
     rows = [l for l in load()["leads"].get(cid, {}).values() if l["lane"] == lane and (status == "all" or l["status"] == status)]
     rows.sort(key=lambda x: (x.get("score", 0), x.get("shows", 0) or x.get("open_roles", 0)), reverse=True)
     return jsonify(leads=rows)
+
+
+@app.get("/api/clients/<cid>/search")
+def search_leads(cid):
+    """Find a lead by email, name, company or website across both lanes and every status, for working out
+    who a reply came from. Also checks the contacted record for people sent before the app kept them."""
+    client_or_404(cid)
+    q = (request.args.get("q") or "").strip().lower()
+    if len(q) < 2:
+        return jsonify(leads=[], other=[])
+    dom = q.split("@", 1)[1] if "@" in q else ""
+
+    def hit(l):
+        hay = [l.get("name", ""), l.get("company", ""), l.get("domain", ""), l.get("website", ""), l.get("title", "")]
+        for p in l.get("contacts", []):
+            hay += [p.get("email", ""), p.get("name", "")]
+        hay = [str(h).lower() for h in hay if h]
+        return any(q in h for h in hay) or (dom and dom == (l.get("domain") or "").lower())
+
+    rows = [l for l in load()["leads"].get(cid, {}).values() if hit(l)]
+    exact = lambda l: any(p.get("email", "").lower() == q for p in l.get("contacts", []))
+    rows.sort(key=lambda l: (not exact(l), -(l.get("score") or 0)))
+    found = {p.get("email", "").lower() for l in rows for p in l.get("contacts", [])}
+    other = [e for e in load()["contacted"].get(cid, [])
+             if q in " ".join(str(e.get(k, "")) for k in ("email", "name", "company", "domain")).lower()
+             and (e.get("email") or "").lower() not in found][:20]
+    return jsonify(leads=rows[:50], other=other)
 
 
 @app.post("/api/clients/<cid>/leads/status")
@@ -1186,17 +1401,19 @@ def do_find_emails(cid, lane, keys):
         if not rows:
             log("Nothing to look up")
             return
-        use_prospeo = lane in PERSON_LANES and bool(os.environ.get("PROSPEO_API_KEY"))
+        # Anymailfinder only by default: it finds nearly everything, so the cheaper steps mostly added cost.
+        # Set USE_PROSPEO=1 or GUESS_EMAILS=1 in Render to bring them back.
+        use_prospeo = lane in PERSON_LANES and bool(os.environ.get("PROSPEO_API_KEY")) and os.environ.get("USE_PROSPEO", "0") == "1"
         has_amf = bool(os.environ.get("ANYMAILFINDER_API_KEY"))
         log(f"Finding emails for {len(rows)} {dict(podcast='guests', speakers='speakers', hiring='companies')[lane]} with "
             + ("the cheapest first: pattern check, then Prospeo, then Anymailfinder as the last resort"
-               if lane in PERSON_LANES and os.environ.get("APIFY_TOKEN") and use_prospeo and has_amf else
+               if lane in PERSON_LANES and os.environ.get("APIFY_TOKEN") and os.environ.get("GUESS_EMAILS", "0") == "1" and use_prospeo and has_amf else
                "Prospeo first, then Anymailfinder for any it misses" if use_prospeo and has_amf else
                "Prospeo" if use_prospeo else "Anymailfinder"))
         idx = contacted_index(cid)
         tally = {"Verified guess": 0, "Prospeo": 0, "Anymailfinder": 0}
         guessed = {}
-        if lane in PERSON_LANES and os.environ.get("APIFY_TOKEN") and os.environ.get("GUESS_EMAILS", "1") == "1":
+        if lane in PERSON_LANES and os.environ.get("APIFY_TOKEN") and os.environ.get("GUESS_EMAILS", "0") == "1":
             wants = {l["key"]: sources.email_guesses(l["name"], l.get("domain") or l.get("website") or "") for l in rows}
             wants = {k: v for k, v in wants.items() if v}
             if wants:
@@ -1287,7 +1504,7 @@ def do_find_emails(cid, lane, keys):
             log(f"{stop['prospeo']}, so Anymailfinder was used for the rest")
         if stop.get("amf"):
             log(f"Anymailfinder is out of credits or rejected the key, so {untouched} leads were not looked up and stay as they were")
-        if lane in PERSON_LANES:
+        if lane in PERSON_LANES and (use_prospeo or tally.get("Verified guess")):
             log(f"Emails found: {tally.get('Verified guess', 0)} by pattern check (cheapest), {tally.get('Prospeo', 0)} by Prospeo, "
                 f"{tally.get('Anymailfinder', 0)} by Anymailfinder (last resort)")
         log(f"Done. {got} of {len(rows)} have a verified email and are ready to send"
@@ -1315,7 +1532,8 @@ def find_emails(cid):
     lane = body.get("lane", "podcast")
     if RUNS.get(cid, {}).get("running"):
         return jsonify(error="Something is already running for this client"), 409
-    if not os.environ.get("ANYMAILFINDER_API_KEY") and not (lane in PERSON_LANES and os.environ.get("PROSPEO_API_KEY")):
+    if not os.environ.get("ANYMAILFINDER_API_KEY") and not (lane in PERSON_LANES and os.environ.get("PROSPEO_API_KEY")
+                                                             and os.environ.get("USE_PROSPEO", "0") == "1"):
         return jsonify(error="Add ANYMAILFINDER_API_KEY in Render to find emails here"), 400
     threading.Thread(target=do_find_emails, args=(cid, lane, body.get("keys") or []), daemon=True).start()
     return jsonify(started=True)

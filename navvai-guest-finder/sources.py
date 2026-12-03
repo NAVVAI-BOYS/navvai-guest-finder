@@ -840,3 +840,54 @@ def invite_html(body):
             out.append("<div><br></div>")
         out += ["<div>" + (_h.escape(line, quote=False) or "<br>") + "</div>" for line in b.strip().split("\n")]
     return "".join(out)
+
+
+# ---------------------------------------------------------------- balances, for low credit reminders
+
+def _first_number(d, words):
+    """The first number in a nested reply whose key contains one of the words."""
+    if isinstance(d, dict):
+        for k, v in d.items():
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and any(w in k.lower() for w in words):
+                return v
+        for v in d.values():
+            n = _first_number(v, words)
+            if n is not None:
+                return n
+    return None
+
+
+def balances():
+    """What is left on each paid account. Free calls. Returns {service: {"left", "unit", "note"}}; a failed check is skipped."""
+    out = {}
+    tok = os.environ.get("APIFY_TOKEN")
+    if tok:
+        try:
+            d = fetch_json(f"https://api.apify.com/v2/users/me/limits?token={urllib.parse.quote(tok)}", timeout=20).get("data") or {}
+            cap = (d.get("limits") or {}).get("maxMonthlyUsageUsd")
+            used = (d.get("current") or {}).get("monthlyUsageUsd")
+            if cap is not None and used is not None:
+                out["Apify"] = {"left": round(cap - used, 2), "unit": "usd", "note": f"${used:.2f} of ${cap:.2f} used this month"}
+        except Exception:  # noqa: BLE001
+            pass
+    key = os.environ.get("ANYMAILFINDER_API_KEY")
+    if key:
+        try:
+            d = fetch_json(f"{AMF}/account", headers={"Authorization": key}, timeout=20)
+            n = _first_number(d, ("credit",))
+            if n is not None:
+                out["Anymailfinder"] = {"left": n, "unit": "credits", "note": f"{n:,.0f} credits left"}
+        except Exception:  # noqa: BLE001
+            pass
+    key = os.environ.get("PROSPEO_API_KEY") if os.environ.get("USE_PROSPEO", "0") == "1" else ""
+    if key:
+        try:
+            d = fetch_json("https://api.prospeo.io/account-information", headers={"X-KEY": key}, timeout=20)
+            n = _first_number(d, ("remaining",))
+            if n is not None:
+                days = _first_number(d, ("renewal",))
+                out["Prospeo"] = {"left": n, "unit": "credits",
+                                  "note": f"{n:,.0f} credits left" + (f", renews in {days:.0f} days" if days is not None else "")}
+        except Exception:  # noqa: BLE001
+            pass
+    return out

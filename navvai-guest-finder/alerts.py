@@ -40,6 +40,18 @@ def raise_alert(service, problem):
     threading.Thread(target=_email, args=(service, msg), daemon=True).start()
 
 
+def clear_low(service):
+    """Close an open running low alert once the account has been topped up."""
+    data = store.load()
+    changed = False
+    for a in data.get("alerts", []):
+        if a["service"] == service and not a.get("cleared") and "running low" in a["message"]:
+            a["cleared"] = True
+            changed = True
+    if changed:
+        store.save()
+
+
 def check(service, err):
     """Call with any error from a paid service. Raises an alert when it looks like a limit or key problem."""
     if is_limit_error(err):
@@ -90,4 +102,24 @@ def send_test(subject, html, text):
         raise RuntimeError(f"Resend refused the test email: {e.read().decode('utf-8', 'replace')[:200]}") from e
     except Exception as e:  # noqa: BLE001
         raise RuntimeError(f"Could not send the test email: {e}") from e
+    return ", ".join(dest)
+
+
+def send_mail(subject, html, text):
+    """Send an email to the alert address through Resend. Returns the address, or raises RuntimeError with the reason."""
+    key, to = os.environ.get("RESEND_API_KEY"), os.environ.get("ALERT_EMAIL")
+    if not (key and to):
+        raise RuntimeError("Add RESEND_API_KEY and ALERT_EMAIL in Render")
+    dest = [x.strip() for x in to.split(",") if x.strip()]
+    if os.environ.get("FIXTURE_DIR"):
+        return ", ".join(dest)
+    body = {"from": os.environ.get("ALERT_FROM", "Guest Finder <onboarding@resend.dev>"), "to": dest,
+            "subject": subject, "html": html, "text": text}
+    req = urllib.request.Request("https://api.resend.com/emails", data=json.dumps(body).encode(), method="POST",
+                                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                                          "User-Agent": "NavvaiGuestFinder/1.0 (+https://navvai.com)"})
+    try:
+        urllib.request.urlopen(req, timeout=15).read()
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Resend refused the email: {e.read().decode('utf-8', 'replace')[:200]}") from e
     return ", ".join(dest)
