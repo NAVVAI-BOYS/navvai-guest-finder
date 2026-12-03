@@ -1402,6 +1402,35 @@ def do_rescore(cid, lane, keys):
         RUNS[cid]["running"] = False
 
 
+@app.post("/api/clients/<cid>/leads/reopen")
+def reopen_leads(cid):
+    """Put sent, exported or skipped leads back into the flow, and take them off the contacted list so they can be sent again.
+    Leads with an email go to Ready to send, the rest to New."""
+    client_or_404(cid)
+    keys = (request.get_json(silent=True) or {}).get("keys") or []
+    if not keys:
+        return jsonify(error="Select the leads to move back first"), 400
+    data = load()
+    leads = data["leads"].get(cid, {})
+    emails, names, moved = set(), set(), 0
+    for k in keys:
+        l = leads.get(k)
+        if not l or l["status"] not in ("contacted", "exported", "skipped", "no_email"):
+            continue
+        has_email = any(p.get("email") for p in l.get("contacts", []))
+        l["status"] = "ready" if has_email else "new"
+        l["updated"] = now()
+        emails.update((p.get("email") or "").lower() for p in l.get("contacts", []) if p.get("email"))
+        if l["lane"] in PERSON_LANES:
+            names.add(norm(l.get("name")))
+        moved += 1
+    before = len(data["contacted"].get(cid, []))
+    data["contacted"][cid] = [e for e in data["contacted"].get(cid, [])
+                              if not (e.get("email") and e["email"] in emails) and not (not e.get("email") and e.get("name") in names)]
+    save()
+    return jsonify(moved=moved, uncontacted=before - len(data["contacted"][cid]))
+
+
 @app.post("/api/clients/<cid>/rescore")
 def rescore(cid):
     client_or_404(cid)

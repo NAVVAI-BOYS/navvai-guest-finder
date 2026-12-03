@@ -231,6 +231,7 @@ textarea{min-height:96px;resize:vertical}
       <span class="sp"></span>
       <label class="selall"><input type="checkbox" id="selAll"> Select all</label>
       <button class="btn ghost small" id="skipBtn">Skip</button>
+      <button class="btn ghost small" id="reopenBtn" style="display:none" title="Put these back into the flow so they can be written and sent again">Move back to Ready</button>
       <button class="btn ghost small" id="exportBtn">Export CSV</button>
       <button class="btn dark small" id="findBtn">Find emails</button>
 <button class="btn ghost small" id="rescoreBtn" title="Score these leads again with the current scoring and ICP">Rescore</button>
@@ -603,6 +604,7 @@ function band(sc) { return sc >= 9 ? "s9" : sc >= 8 ? "s8" : sc >= 7 ? "s7" : "s
 const STATUS = {new: "New", ready: "Ready to send", no_email: "No email found", contacted: "Sent", exported: "Exported", skipped: "Skipped"};
 
 function renderLeads() {
+  $("#reopenBtn").style.display = ["contacted", "exported", "skipped", "no_email", "all"].includes(S.status) ? "" : "none";
   const isP = S.lane !== "hiring";
   const rows = S.leads.filter(l => !isP || !S.sub || S.sub === "all" || (S.sub === "pod" ? l.shows : l.events));
   $("#selAll").checked = rows.length && rows.every(l => S.sel.has(l.key));
@@ -668,6 +670,14 @@ $("#skipBtn").onclick = async () => {
   if (!S.sel.size) return toast("Select leads first");
   await api(`/api/clients/${S.cid}/leads/status`, {method: "POST", json: {keys: [...S.sel], status: "skipped"}});
   toast(`${plural(S.sel.size, "lead")} skipped`); S.sel = new Set(); await loadState(true); loadLeads();
+};
+$("#reopenBtn").onclick = async () => {
+  if (!S.sel.size) return toast("Select leads first");
+  if (!confirm(`Move ${plural(S.sel.size, "lead")} back to Ready to send? They come off the contacted list, so make sure they are no longer in an Instantly campaign.`)) return;
+  try {
+    const r = await api(`/api/clients/${S.cid}/leads/reopen`, {method: "POST", json: {keys: [...S.sel]}});
+    toast(`${plural(r.moved, "lead")} moved back`); S.sel = new Set(); await loadState(true); loadLeads();
+  } catch (e) { toast(e.message); }
 };
 $("#findBtn").onclick = async () => {
   if (!S.sources.emails) return toast("Add ANYMAILFINDER_API_KEY in Render to find emails here, or use Export CSV");
