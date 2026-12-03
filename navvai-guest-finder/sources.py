@@ -721,7 +721,7 @@ PARTS_RULES = """You write the personal parts of a podcast invite email. The res
 Use only the facts below. Never invent a fact, a quote, a number or an opinion the person did not give.
 
 Return only JSON with these keys:
-"topic": 2 to 7 words naming the specific thing you are referencing, for the subject line "A podcast invite + <topic>". For example "your Enterprise Thought Leadership episode", "your talk at SaaStr", "your head of sales hire".
+"topic": 2 to 7 words naming the specific thing you are referencing, for the subject line "A podcast invite + <topic>". For example "your Enterprise Thought Leadership episode", "your talk at SaaStr", "your move from Oracle to founder". Never about hiring, a job ad or a role they are filling.
 "personal_line": one or two sentences that make them feel picked: something specific from their own experience (a past company, a move they made, something they built or said) and why that is exactly why we want them on the show. Use their background facts first. Only if there are none, use the episode, talk or what their company does. Written as the host, first person plural is fine. Warm and genuine, never gushing.
 "angles": two or three things we would love them to talk about, as one short phrase list joined with commas and "and", fitting their work. No full stop at the end.
 

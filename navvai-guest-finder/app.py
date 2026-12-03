@@ -44,8 +44,8 @@ BLANK_ICP = {
     "target_podcast": 100, "target_hiring": 100, "min_score": 7, "event_topics": [],
     "event_months": 6,
     "invite_show": "", "invite_sender": "", "invite_guests": "", "invite_ask": "Open to a quick call next week?",
-    "custom_emails": False, "research_people": True, "invite_subject": "A podcast invite", "invite_template": "",
-    "invite_subject_hiring": "A podcast invite", "invite_template_hiring": "",
+    "custom_emails": False, "research_people": True, "invite_subject": "A podcast invite + {topic}", "invite_template": "",
+    "invite_subject_hiring": "A podcast invite + {topic}", "invite_template_hiring": "",
 }
 
 # the fixed part of every invite; the AI only fills {personal_line}, {angles} and {topic}
@@ -345,6 +345,19 @@ def plain_subjects():
     save()
 
 
+def topic_subjects():
+    """Back to the personalised subject, "A podcast invite + {topic}", unless someone set their own wording."""
+    data = load()
+    if data.get("subject_v3") == 1:
+        return
+    for c in data["clients"].values():
+        for f in ("invite_subject", "invite_subject_hiring"):
+            if c["icp"].get(f, "").strip() in ("", "A podcast invite"):
+                c["icp"][f] = "A podcast invite + {topic}"
+    data["subject_v3"] = 1
+    save()
+
+
 def seed():
     data = load()
     if data["clients"]:
@@ -356,6 +369,7 @@ def seed():
         set_house_templates()
         set_send_to_me()
         plain_subjects()
+        topic_subjects()
         return
     for s in SEEDS:
         cid = new_id()
@@ -1599,7 +1613,7 @@ def send_ready(cid):
             return jsonify(error="Write the emails first. This client sends a written email per person, "
                                  "and none of the selected leads has one yet"), 400
     idx = contacted_index(cid)
-    sent, failed, already, done = 0, [], 0, []
+    sent, failed, already, done, standard = 0, [], 0, [], 0
     for l in rows:
         ok_any = False
         for p in l.get("contacts", []):
@@ -1623,6 +1637,8 @@ def send_ready(cid):
                     break
                 continue
             sent += 1
+            if custom and p["draft"].get("fallback") and not p["draft"].get("edited"):
+                standard += 1
             ok_any = True
             idx["email"].add(p["email"])
             done.append({"email": p["email"], "name": p.get("name", ""), "company": l.get("company", ""), "domain": l.get("domain", "")})
@@ -1633,7 +1649,7 @@ def send_ready(cid):
             break
     add_contacted(cid, done, f"Instantly {lane} campaign")
     save()
-    return jsonify(sent=sent, failed=failed, already_there=already, not_written=len(unwritten))
+    return jsonify(sent=sent, failed=failed, already_there=already, not_written=len(unwritten), standard=standard)
 
 
 # ------------------------------------------------------------------ contacted record

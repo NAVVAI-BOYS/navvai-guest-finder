@@ -169,7 +169,7 @@ textarea{min-height:96px;resize:vertical}
   .lanetabs .subtype button{font:inherit;font-size:13px;border:0;background:none;padding:4px 8px;border-radius:6px;cursor:pointer;color:#334155}
   .lanetabs .subtype button.on{background:#e2e8f0;font-weight:600}
   .ltype{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.3px;text-transform:uppercase;padding:2px 8px;border-radius:999px;margin-right:8px;vertical-align:middle}
-  .t-pod{background:#ffedd5;color:#9a3412}.t-spk{background:#e0f2fe;color:#075985}.t-both{background:#ede9fe;color:#5b21b6}.t-hire{background:#dcfce7;color:#166534}
+  .t-pod{background:#ffedd5;color:#9a3412}.t-spk{background:#e0f2fe;color:#075985}.t-both{background:#ede9fe;color:#5b21b6}.t-hire{background:#dcfce7;color:#166534}.t-std{background:#fee2e2;color:#991b1b;margin-right:6px}.via.std{color:#991b1b;opacity:1;font-weight:600}
 </style>
 </head>
 <body>
@@ -634,7 +634,7 @@ function renderLeads() {
       ? `Found because: ${why1}${ev ? `, latest <a href="${esc(ev.url)}" target="_blank" rel="noopener">${esc(ev.label.split(": ")[0])}</a>` : ""}`
       : `Found because: hiring ${esc(l.hiring_for)}${ev ? ` (<a href="${esc(ev.url)}" target="_blank" rel="noopener">job ad</a>)` : ""}${l.open_roles > 1 ? `, ${l.open_roles} roles open` : ""}`;
     const people = (l.contacts || []).map(p => `<span class="person">${esc(p.name || p.category)}${p.title ? ", " + esc(p.title) : ""} · ${esc(p.email)}${p.provider ? ` <i class="via">via ${esc(p.provider)}</i>` : ""}</span>`).join("");
-    const drafts = (l.contacts || []).filter(p => p.draft).map(p => `<details class="draft"><summary>Email to ${esc((p.name || p.category || p.email).split(" ")[0])}: ${esc(p.draft.subject)}${p.draft.edited ? ` <i class="via">edited</i>` : ""}${p.draft.fallback && !p.draft.edited ? ` <i class="via">standard email, no personal line</i>` : ""}</summary>
+    const drafts = (l.contacts || []).filter(p => p.draft).map(p => `<details class="draft"><summary>Email to ${esc((p.name || p.category || p.email).split(" ")[0])}: ${esc(p.draft.subject)}${p.draft.edited ? ` <i class="via">edited</i>` : ""}${p.draft.fallback && !p.draft.edited ? ` <i class="via std">standard email, no personal line</i>` : ""}</summary>
         <input class="d-subj" value="${esc(p.draft.subject)}" aria-label="Subject">
         <textarea class="d-body" rows="9" aria-label="Email">${esc(p.draft.body)}</textarea>
         <button class="btn ghost small" data-save-draft="${esc(l.key)}" data-email="${esc(p.email)}">Save changes</button>
@@ -645,7 +645,7 @@ function renderLeads() {
     return `<div class="lead ${S.sel.has(l.key) ? "sel" : ""}">
       <input type="checkbox" data-key="${esc(l.key)}" ${S.sel.has(l.key) ? "checked" : ""} aria-label="Select">
       <div>
-        <div class="top"><span class="ltype ${leadType(l)[1]}">${leadType(l)[0]}</span>${top}</div>
+        <div class="top"><span class="ltype ${leadType(l)[1]}">${leadType(l)[0]}</span>${(l.contacts || []).some(p => p.draft && p.draft.fallback && !p.draft.edited) ? `<span class="ltype t-std" title="The personal line could not be written, so this is the standard email. Tick it and press Write emails to try again">Standard email</span>` : ""}${top}</div>
         <div class="what">${l.what_they_do ? esc(l.what_they_do) : `<span class="mut">No description found on their website.</span>`}</div>
         <div class="facts">${facts}</div>
         <div class="because">${because}</div>
@@ -725,7 +725,7 @@ $("#sendBtn").onclick = async () => {
   const btn = $("#sendBtn"); btn.disabled = true;
   try {
     const r = await api(`/api/clients/${S.cid}/send`, {method: "POST", json: {lane: S.lane, keys: [...S.sel]}});
-    toast(`${plural(r.sent, "person", "people")} sent to Instantly` + (r.already_there ? `, ${r.already_there} already contacted` : "") + (r.failed.length ? `, ${r.failed.length} failed: ${r.failed[0].error}` : "") + (r.not_written ? `. ${plural(r.not_written, "lead")} held back with no written email yet` : ""));
+    toast(`${plural(r.sent, "person", "people")} sent to Instantly` + (r.already_there ? `, ${r.already_there} already contacted` : "") + (r.failed.length ? `, ${r.failed.length} failed: ${r.failed[0].error}` : "") + (r.not_written ? `. ${plural(r.not_written, "lead")} held back with no written email yet` : "") + (r.standard ? `. ${r.standard} went on the standard email, no personal line` : ""));
     S.sel = new Set(); await loadState(true); loadLeads();
   } catch (e) { toast(e.message); }
   btn.disabled = false;
@@ -805,7 +805,7 @@ function fillSettings() {
   LISTS.forEach(f => $("#s_" + f).value = (c.icp[f] || []).join("\n"));
   NUMS.forEach(f => $("#s_" + f).value = String(c.icp[f] ?? (f.startsWith("target_") ? 100 : f === "min_score" ? 7 : f === "event_months" ? 6 : f === "max_search_usd" ? 20 : f.startsWith("weekly_goal_") ? 500 : "")));
   $("#s_auto_daily").value = c.icp.auto_daily ? "1" : "0";
-  INVITE.forEach(f => $("#s_" + f).value = c.icp[f] || (f.startsWith("invite_subject") ? "A podcast invite" : ""));
+  INVITE.forEach(f => $("#s_" + f).value = c.icp[f] || (f.startsWith("invite_subject") ? "A podcast invite + {topic}" : ""));
   $("#pvClient").innerHTML = S.clients.map(x => `<option value="${esc(x.id)}" ${x.id === S.cid ? "selected" : ""}>${esc(x.name)}</option>`).join("");
   $("#pvBox").style.display = "none"; $("#pvNext").style.display = "none"; $("#pvMsg").textContent = "";
   $("#s_custom_emails").value = c.icp.custom_emails ? "1" : "0";
