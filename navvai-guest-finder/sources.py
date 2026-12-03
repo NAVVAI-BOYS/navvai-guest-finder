@@ -717,43 +717,97 @@ def verify_guesses(people, log=None):
 
 # ------------------------------------------------------------ writing each person's invite
 
-INVITE_RULES = """Write a cold email inviting this person onto a podcast. Follow this structure exactly, nothing added:
-1. Subject: "A podcast invite + " then a few words naming the specific thing you are referencing (their episode, talk or the role they are hiring for). Under 9 words.
-2. "Hi {first}," on its own line.
-3. One line inviting them onto the show, named. Make it feel personal and selective, never salesy.
-4. The hook: one or two sentences that show you actually looked. Use only the facts given below: the episode, show, event, talk or job ad, and what their company does. Name the specific thing. Never invent a fact, a quote, a number or an opinion they did not give.
-5. If a guest line is given, one sentence: we keep the guest list small and pick each guest ourselves, then the guest line exactly as given. If no guest line is given, skip this step.
-6. "We'd love to hear your story:" then two or three specific angles that fit them, from the facts given.
-7. The ask, exactly as given.
-8. The sender's name on its own line.
+PARTS_RULES = """You write the personal parts of a podcast invite email. The rest of the email is fixed and written by the host.
+Use only the facts below. Never invent a fact, a quote, a number or an opinion the person did not give.
 
-Hard rules: plain everyday words, short sentences, under 120 words in the body. No links. No hyphens, en dashes or em dashes anywhere. No buzzwords. Never use the phrases "stood out", "caught my eye", "I hope this finds you well", "reach out", "synergy" or "leverage". Use their first name only, never their company name in a merge field. No sign off line like "Best" or "Thanks", only the sender's name."""
+Return only JSON with these keys:
+"topic": 2 to 7 words naming the specific thing you are referencing, for the subject line "A podcast invite + <topic>". For example "your Enterprise Thought Leadership episode", "your talk at SaaStr", "your head of sales hire".
+"personal_line": one or two sentences that make them feel picked: something specific from their own experience (a past company, a move they made, something they built or said) and why that is exactly why we want them on the show. Use their background facts first. Only if there are none, use the episode, talk or what their company does. Written as the host, first person plural is fine. Warm and genuine, never gushing.
+"angles": two or three things we would love them to talk about, as one short phrase list joined with commas and "and", fitting their work. No full stop at the end.
+
+Rules: plain everyday words, short. No links. No hyphens, en dashes or em dashes. No buzzwords. Never use "stood out", "caught my eye", "reach out", "leverage" or "synergy". Never use their company name in the topic."""
 
 
-def claude_write_invite(facts):
-    """facts: dict of everything known about the person and the show. Returns {"subject", "body"}."""
+def claude_write_parts(facts):
+    """The AI written parts of one invite: {"topic", "personal_line", "angles"}. None without an AI key.
+    Tries twice, and says what came back if it still is not usable, so a failure can be diagnosed."""
     key = os.environ.get("ANTHROPIC_API_KEY")
     if not key:
         return None
     model = os.environ.get("ANTHROPIC_WRITER_MODEL", os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5"))
     lines = "\n".join(f"{k}: {v}" for k, v in facts.items() if v)
-    prompt = (INVITE_RULES.replace("{first}", facts.get("first_name") or "there") + "\n\nFACTS\n" + lines +
-              '\n\nReturn only JSON: {"subject": "...", "body": "..."} with line breaks in the body as \\n.')
-    data = fetch_json("https://api.anthropic.com/v1/messages",
-                      data={"model": model, "max_tokens": 800, "messages": [{"role": "user", "content": prompt}]},
-                      headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=90)
-    text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+    ask = (PARTS_RULES + "\n\nIf the facts are thin, still write all three from their title and company. "
+           "Always answer, never ask for more information.\n\nFACTS\n" + lines +
+           '\n\nReply with the JSON object only, starting with { and ending with }.')
+    last = ""
+    for attempt in range(2):
+        data = fetch_json("https://api.anthropic.com/v1/messages",
+                          data={"model": model, "max_tokens": 1000, "messages": [{"role": "user", "content": ask}]},
+                          headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=90)
+        text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+        last = text or f"(no text, stop reason {data.get('stop_reason')})"
+        parts = _parse_parts(text)
+        if parts:
+            return parts
+    raise SourceError("The writer did not return the personal lines. It said: " + last.strip()[:200])
+
+
+def _parse_parts(text):
+    """Pull topic, personal_line and angles out of the reply, JSON first, then labelled lines."""
+    text = re.sub(r"```(?:json)?", "", text or "")
     m = re.search(r"\{.*\}", text, re.S)
+    out = {}
+    if m:
+        try:
+            out = json.loads(m.group(0))
+        except ValueError:
+            out = {}
+    if not isinstance(out, dict) or not out.get("personal_line"):
+        out = {}
+        for k in ("topic", "personal_line", "angles"):
+            mm = re.search(rf'"?{k}"?\s*[:=]\s*"?(.+?)"?\s*(?:,\s*)?(?:\n|$)', text, re.I)
+            if mm:
+                out[k] = mm.group(1).strip().strip('"')
+    parts = {k: clean_invite(str(out.get(k, ""))) for k in ("topic", "personal_line", "angles")}
+    return parts if parts["personal_line"] else None
+
+
+def claude_research_person(name, title, company, domain=""):
+    """A quick web read on one person: up to five short, checkable facts about their career and work.
+    Only facts tied to this person at this company, so a namesake never gets mixed in. Returns a list of strings."""
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key or not name:
+        return []
+    model = os.environ.get("ANTHROPIC_SEARCH_MODEL", os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5"))
+    prompt = f"""Search the web for {name}, {title or "a leader"} at {company or domain}{f" ({domain})" if domain else ""}.
+Look for their LinkedIn summary, company bio, interviews, talks and articles.
+Return only a JSON array of up to five short facts about their career and work: past companies and roles, things they built or led,
+milestones, awards, a view they are known for. Plain words, one fact per string, no dashes.
+Only include a fact if the source is clearly about this same person at this company. If unsure, leave it out. If nothing, return []."""
+    data = fetch_json("https://api.anthropic.com/v1/messages",
+                      data={"model": model, "max_tokens": 1200,
+                            "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}],
+                            "messages": [{"role": "user", "content": prompt}]},
+                      headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=120)
+    text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+    m = re.search(r"\[.*\]", text, re.S)
     if not m:
-        raise SourceError("The writer did not return an email")
+        return []
     try:
-        out = json.loads(m.group(0))
-    except ValueError as e:
-        raise SourceError("The writer returned something unreadable") from e
-    subject, body = clean_invite(str(out.get("subject", ""))), clean_invite(str(out.get("body", "")), body=True)
-    if not subject or not body:
-        raise SourceError("The writer returned an empty email")
-    return {"subject": subject, "body": body}
+        rows = json.loads(m.group(0))
+    except ValueError:
+        return []
+    return [clean_invite(str(x))[:200] for x in rows if isinstance(x, str) and x.strip()][:5]
+
+
+def fill_template(template, values):
+    """Swap {placeholders} for values. Unknown or empty ones are removed, then spacing is tidied."""
+    out = re.sub(r"\{(\w+)\}", lambda m: str(values.get(m.group(1), "") or ""), template or "")
+    out = re.sub(r"[ \t]+([,.?!])", r"\1", out)
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    out = re.sub(r"[ \t]+\n", "\n", out)
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    return out.strip()
 
 
 def clean_invite(t, body=False):
