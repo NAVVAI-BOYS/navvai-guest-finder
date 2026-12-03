@@ -373,6 +373,8 @@ textarea{min-height:96px;resize:vertical}
         <div></div>
         <div><label class="f">Podcast guests and speakers campaign ID</label><input id="s_podcast_campaign"></div>
         <div><label class="f">Hiring campaign ID</label><input id="s_hiring_campaign"></div>
+        <div><label class="f">Send to me campaign ID <small>a campaign with only {{subject}} and {{email_body}}, left running</small></label><input id="s_test_campaign"></div>
+        <div><label class="f">Your email for tests <small>leave empty to use your alert email. Tests arrive as you+test@ so Instantly never skips them</small></label><input id="s_test_email" placeholder="your alert email"></div>
       </div>
     </div>
     <div class="toolbar">
@@ -636,7 +638,8 @@ function renderLeads() {
         <input class="d-subj" value="${esc(p.draft.subject)}" aria-label="Subject">
         <textarea class="d-body" rows="9" aria-label="Email">${esc(p.draft.body)}</textarea>
         <button class="btn ghost small" data-save-draft="${esc(l.key)}" data-email="${esc(p.email)}">Save changes</button>
-        <button class="btn ghost small" data-test-draft="${esc(l.key)}" data-email="${esc(p.email)}">Send to me first</button></details>`).join("");
+        <button class="btn ghost small" data-test-draft="${esc(l.key)}" data-email="${esc(p.email)}">Send to me first</button>
+        <button class="btn ghost small" data-test-inst="${esc(l.key)}" data-email="${esc(p.email)}">Send to me via Instantly</button></details>`).join("");
     const why = (l.score_reasons || []).map(r => `<li><b>${r.points.toFixed(1)}</b>/${r.max.toFixed(1)} ${esc(r.label)}: <span class="mut">${esc(r.note)}</span></li>`).join("");
     return `<div class="lead ${S.sel.has(l.key) ? "sel" : ""}">
       <input type="checkbox" data-key="${esc(l.key)}" ${S.sel.has(l.key) ? "checked" : ""} aria-label="Select">
@@ -661,6 +664,12 @@ function renderLeads() {
       await api(`/api/clients/${S.cid}/draft`, {method: "POST", json: {key: b.dataset.saveDraft, email: b.dataset.email,
         subject: box.querySelector(".d-subj").value, body: box.querySelector(".d-body").value}});
       toast("Email saved"); loadLeads();
+    } catch (e) { toast(e.message); }
+  });
+  $$("#leads [data-test-inst]").forEach(b => b.onclick = async () => {
+    try {
+      const r = await api(`/api/clients/${S.cid}/draft/test-instantly`, {method: "POST", json: {key: b.dataset.testInst, email: b.dataset.email}});
+      toast(`Added ${r.sent_to} to your Send to me campaign. It arrives when Instantly next sends`);
     } catch (e) { toast(e.message); }
   });
   $$("#leads [data-test-draft]").forEach(b => b.onclick = async () => {
@@ -797,6 +806,7 @@ function fillSettings() {
   if (S.spend) $("#spendLine").textContent = `This month, all clients: about $${S.spend.spent.toFixed(2)} of the $${S.spend.cap} budget`;
   $("#s_key").value = ""; $("#keyHint").textContent = c.instantly.key_hint ? `set (${c.instantly.key_hint})` : "not set";
   $("#s_podcast_campaign").value = c.instantly.podcast_campaign; $("#s_hiring_campaign").value = c.instantly.hiring_campaign;
+  $("#s_test_campaign").value = c.instantly.test_campaign || ""; $("#s_test_email").value = c.instantly.test_email || "";
   syncSegs();
 }
 $("#pfBtn").onclick = async () => {
@@ -839,7 +849,8 @@ $("#saveBtn").onclick = async () => {
   INVITE.forEach(f => icp[f] = $("#s_" + f).value);
   LISTS.forEach(f => icp[f] = $("#s_" + f).value);
   NUMS.forEach(f => icp[f] = $("#s_" + f).value);
-  const instantly = {podcast_campaign: $("#s_podcast_campaign").value, hiring_campaign: $("#s_hiring_campaign").value};
+  const instantly = {podcast_campaign: $("#s_podcast_campaign").value, hiring_campaign: $("#s_hiring_campaign").value,
+    test_campaign: $("#s_test_campaign").value, test_email: $("#s_test_email").value};
   if ($("#s_key").value.trim()) instantly.api_key = $("#s_key").value.trim();
   try { await api(`/api/clients/${S.cid}`, {method: "PUT", json: {name: $("#s_name").value, icp, instantly}}); toast("Saved"); S.amtFor = null; await loadState(true); fillSettings(); }
   catch (e) { toast(e.message); }

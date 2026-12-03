@@ -373,7 +373,7 @@ def instantly_add_lead(api_key, campaign_id, lead):
     body = {"campaign": campaign_id, "email": lead["email"],
             "first_name": lead.get("first_name", ""), "last_name": lead.get("last_name", ""),
             "company_name": lead.get("company_name", ""), "website": lead.get("website", ""),
-            "skip_if_in_workspace": True}
+            "skip_if_in_workspace": lead.get("skip_if_in_workspace", True)}
     if lead.get("custom_variables"):
         body["custom_variables"] = lead["custom_variables"]
     data = fetch_json(f"{INSTANTLY}/leads", data=body, headers={"Authorization": f"Bearer {api_key}"})

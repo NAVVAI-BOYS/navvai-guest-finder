@@ -318,6 +318,20 @@ def set_house_templates():
     save()
 
 
+NAVVAI_SEND_TO_ME = "58246acf-da42-4c32-a7cc-706df3df94c2"
+
+
+def set_send_to_me():
+    data = load()
+    if data.get("send_to_me_v1") == 1:
+        return
+    for c in data["clients"].values():
+        if c["name"].strip().lower() == "navvai" and not c.setdefault("instantly", {}).get("test_campaign"):
+            c["instantly"]["test_campaign"] = NAVVAI_SEND_TO_ME
+    data["send_to_me_v1"] = 1
+    save()
+
+
 def seed():
     data = load()
     if data["clients"]:
@@ -327,6 +341,7 @@ def seed():
         add_hiring_templates()
         update_hiring_template()
         set_house_templates()
+        set_send_to_me()
         return
     for s in SEEDS:
         cid = new_id()
@@ -421,7 +436,8 @@ def public_client(c):
             "instantly": {"has_key": bool(key) or bool(os.environ.get("INSTANTLY_API_KEY")),
                           "key_hint": ("..." + key[-4:]) if key else ("from Render" if os.environ.get("INSTANTLY_API_KEY") else ""),
                           "podcast_campaign": inst.get("podcast_campaign", ""),
-                          "hiring_campaign": inst.get("hiring_campaign", "")},
+                          "hiring_campaign": inst.get("hiring_campaign", ""),
+                          "test_campaign": inst.get("test_campaign", ""), "test_email": inst.get("test_email", "")},
             "counts": counts, "contacted": len(load()["contacted"].get(c["id"], [])),
             "running": RUNS.get(c["id"], {}).get("running", False)}
 
@@ -573,7 +589,7 @@ def update_client(cid):
         if f in icp:
             c["icp"][f] = str(icp[f]).replace("\r\n", "\n").strip()[:4000]
     inst = body.get("instantly") or {}
-    for f in ("podcast_campaign", "hiring_campaign"):
+    for f in ("podcast_campaign", "hiring_campaign", "test_campaign", "test_email"):
         if f in inst:
             c["instantly"][f] = inst[f].strip()
     if inst.get("api_key"):
@@ -1488,6 +1504,35 @@ def test_draft(cid):
     except RuntimeError as e:
         return jsonify(error=str(e)), 400
     return jsonify(sent_to=to)
+
+
+@app.post("/api/clients/<cid>/draft/test-instantly")
+def test_draft_instantly(cid):
+    """Put you in the Send to me campaign carrying this person's written email, so Instantly sends it to you
+    from the real sending account. A fresh plus address each time, so Instantly never skips it as a repeat."""
+    c = client_or_404(cid)
+    body = request.get_json(silent=True) or {}
+    inst = c["instantly"]
+    key = inst.get("api_key") or os.environ.get("INSTANTLY_API_KEY", "")
+    if not key:
+        return jsonify(error="Add the Instantly API key first"), 400
+    test_email = (inst.get("test_email") or os.environ.get("ALERT_EMAIL", "").split(",")[0]).strip()
+    if not inst.get("test_campaign") or "@" not in test_email:
+        return jsonify(error="Add the Send to me campaign ID and your email in ICP and settings, under Instantly"), 400
+    l = load()["leads"].get(cid, {}).get(body.get("key", ""))
+    p = next((x for x in (l or {}).get("contacts", []) if x["email"] == body.get("email")), None)
+    if not p or not p.get("draft"):
+        return jsonify(error="Write this email first"), 400
+    user, dom = test_email.split("@", 1)
+    addr = f"{user.split('+')[0]}+test{int(time.time())}@{dom}"
+    first, last = split_name(p.get("name", ""))
+    try:
+        sources.instantly_add_lead(key, inst["test_campaign"], {
+            "email": addr, "first_name": first, "last_name": last, "skip_if_in_workspace": False,
+            "custom_variables": {"subject": p["draft"]["subject"], "email_body": sources.invite_html(p["draft"]["body"])}})
+    except sources.SourceError as e:
+        return jsonify(error=f"Instantly said: {str(e)[:200]}"), 502
+    return jsonify(sent_to=addr)
 
 
 @app.post("/api/clients/<cid>/send")
