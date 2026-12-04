@@ -401,6 +401,19 @@ CHEAP_PER_SEARCH = 0.001  # one Google search through Serper
 CHEAP_PER_PAGE = 0.004  # one short AI read of an event page
 
 
+def _event_from_url(url):
+    """A readable event name from a page address when the page gave none, e.g. saastr.com/annual becomes Saastr Annual."""
+    try:
+        from urllib.parse import urlparse
+        u = urlparse(url)
+        host = u.netloc.replace("www.", "").split(".")[0]
+        path = [p for p in u.path.split("/") if p and not p.isdigit() and p.lower() not in ("speakers", "agenda", "events", "event")]
+        words = " ".join([host] + path[:1]).replace("-", " ").replace("_", " ")
+        return words.title()[:80] or "Event"
+    except Exception:  # noqa: BLE001
+        return "Event"
+
+
 class SpeakerSearch:
     """Searches events in rounds until the caller has enough people. Each round tries a new event type
     or a new city, and is told which events it already covered, so every round finds different people."""
@@ -507,7 +520,7 @@ class SpeakerSearch:
                 p["companies"].append(r["company"])
             if r["website"]:
                 p["sites"].append(r["website"])
-            p["events"].setdefault(norm(r["event"]) or r["url"], {"event": r["event"] or "Event", "url": r["url"],
+            p["events"].setdefault(norm(r["event"]) or r["url"], {"event": r["event"] or _event_from_url(r["url"]), "url": r["url"],
                                                                   "date": r["date"], "checked": text is not None})
         if dropped:
             self.log(f"{dropped} speaker {'name was' if dropped == 1 else 'names were'} not on the event page and left out")

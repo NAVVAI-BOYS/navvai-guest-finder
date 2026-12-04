@@ -692,7 +692,11 @@ def cheap_find_speakers(topic, countries, angle, place="", icp_summary="", pages
         if len(txt) < 400 or "speaker" not in txt.lower():
             continue
         read += 1
-        rows += claude_names_from_page(txt, u, icp_summary)
+        page_event = re.split(r"\s+[|\-–—:]\s+", h.get("title") or "")[0].strip()[:90]
+        for r in claude_names_from_page(txt, u, icp_summary):
+            if not r["event"] or r["event"].strip().lower() in ("event", "events", "speakers", "agenda"):
+                r["event"] = page_event or r["event"]
+            rows.append(r)
     return rows, read
 
 

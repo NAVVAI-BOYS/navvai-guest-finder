@@ -335,6 +335,20 @@ def set_send_to_me():
 NAVVAI_LEAD_TEST = "ce964527-65f9-41ea-b37a-e943286f5407"
 
 
+def navvai_exclude_consultancies():
+    """Small consultancies and fractional services are not Navvai's buyers: rule them out when scoring."""
+    data = load()
+    if data.get("navvai_exclude_v1") == 1:
+        return
+    add = ["fractional", "consulting firm", "boutique consulting", "advisory services", "consultancy services"]
+    for c in data["clients"].values():
+        if c["name"].strip().lower() == "navvai":
+            ex = c["icp"].setdefault("exclude", [])
+            ex += [a for a in add if a not in ex]
+    data["navvai_exclude_v1"] = 1
+    save()
+
+
 def lower_search_cap():
     """Event search cap per run down from $20 to $8, for clients still on the old default."""
     data = load()
@@ -412,6 +426,7 @@ def seed():
         set_lead_test()
         navvai_custom_on()
         lower_search_cap()
+        navvai_exclude_consultancies()
         return
     for s in SEEDS:
         cid = new_id()
@@ -920,7 +935,8 @@ def find_until_target(cid, icp, people, log, run_id=None):
         return sum(1 for p in people if is_new(p) and p.get("score", 0) >= floor)
 
     good = score_and_count()
-    log(f"Podcast guests: {good} new people at {floor:g}+ of the {want} wanted. Now searching events for the rest")
+    log(f"Podcast guests: {good} new people at {floor:g}+ of the {want} wanted"
+        + (". Now searching events for the rest" if good < want else ", so no event search was needed"))
     search = lanes.SpeakerSearch(icp, log, icp.get("host_names"), Wallet())
     RUNS.setdefault(cid, {})["search"] = search
     if run_id:
@@ -972,19 +988,44 @@ def do_run(cid, which, amount=None):
             for lane in LANES:
                 icp[f"target_{lane}"] = amount
         results = []
+        start_leads = load()["leads"].get(cid, {})
+        start_idx = contacted_index(cid)
+        floor0 = float(icp.get("min_score") or 7)
+        pooled = {lane: pool_take(cid, lane, start_idx, start_leads) for lane in LANES}
         if "podcast" in which:
-            log("Podcast guests: searching shows")
-            people = lanes.run_podcast(icp, log, icp.get("host_names"))
+            pool_p = pooled["podcast"]
+            ready = sum(1 for r in pool_p if r.get("score", 0) >= floor0)
+            if ready >= target_for(icp, "podcast"):
+                log(f"Podcast guests: {ready} good fits are waiting from earlier runs, enough for this run, so no new search was needed")
+                people = pool_p
+            else:
+                if pool_p:
+                    log(f"Podcast guests: {len(pool_p)} waiting from earlier runs ({ready} already good fits). Searching for the rest")
+                log("Podcast guests: searching shows")
+                people = lanes.run_podcast(icp, log, icp.get("host_names"))
+                have = {p["key"] for p in people}
+                people += [r for r in pool_p if r["key"] not in have]
             results += find_until_target(cid, icp, people, log, run_id)
             RUNS[cid]["t_podcast"] = time.time()
         if "hiring" in which and not RUNS.get(cid, {}).get("stop"):
-            log("Hiring: pulling job ads")
-            results += lanes.run_hiring(icp, log)
+            pool_h = pooled["hiring"]
+            ready = sum(1 for r in pool_h if r.get("score", 0) >= floor0)
+            if ready >= target_for(icp, "hiring"):
+                log(f"Hiring: {ready} good fits are waiting from earlier runs, enough for this run, so no job ads were pulled")
+                results += pool_h
+            else:
+                if pool_h:
+                    log(f"Hiring: {len(pool_h)} companies waiting from earlier runs ({ready} already good fits). Pulling job ads for the rest")
+                log("Hiring: pulling job ads")
+                got_h = lanes.run_hiring(icp, log)
+                have = {r["key"] for r in got_h}
+                results += got_h + [r for r in pool_h if r["key"] not in have]
         data = load()
         leads = data["leads"].setdefault(cid, {})
         idx = contacted_index(cid)
         target = {lane: target_for(icp, lane) for lane in LANES}
         held_back = {lane: 0 for lane in LANES}
+        leftovers = {lane: [] for lane in LANES}
         # score: fresh candidates (up to 3x the target) get their website read and an ICP score,
         # then each lane is ordered best score first so the target keeps the strongest fits
         ordered = []
@@ -998,6 +1039,7 @@ def do_run(cid, which, amount=None):
             fresh = all_fresh[: target[lane] * 4]
             beyond = all_fresh[target[lane] * 4:]  # not scored this run; they come back on the next one
             held_back[lane] += len(beyond)
+            leftovers[lane] += beyond
             rest = [r for r in lane_rows if (r["key"] in leads and not mine(r)) or is_contacted(r, idx)]
             for r in rest:
                 old = leads.get(r["key"]) or {}
@@ -1022,6 +1064,7 @@ def do_run(cid, which, amount=None):
                 old = None  # saved as progress during this run, still counts as new
             if not old and not is_contacted(r, idx) and new_count[r["lane"]] >= target[r["lane"]]:
                 held_back[r["lane"]] += 1
+                leftovers[r["lane"]].append(r)
                 if leads.get(r["key"], {}).get("run_id") == run_id:
                     del leads[r["key"]]
                 continue
@@ -1040,6 +1083,9 @@ def do_run(cid, which, amount=None):
         kept = {r["key"] for r in ordered if leads.get(r["key"]) is r}
         for k in [k for k, l in leads.items() if l.get("run_id") == run_id and k not in kept]:
             del leads[k]  # progress saves that the final pick replaced with better people
+        for lane in LANES:
+            if lane in which:
+                pool_put(cid, lane, [r for r in leftovers[lane] if r["key"] not in leads])
         c["last_run"] = now()
         data["runs"].setdefault(cid, []).insert(0, {"date": now(), "lanes": which, "found": found, "new": new_count,
                                                     "log": log_lines[-40:], "run_id": run_id})
@@ -1053,7 +1099,7 @@ def do_run(cid, which, amount=None):
                 log(f"{label.capitalize()}: {new_count[lane]} new of the {target[lane]} wanted. To find more, {more}")
             else:
                 log(f"{label.capitalize()}: hit the target of {target[lane]} new"
-                    + (f" ({held_back[lane]} more held back for the next run)" if held_back[lane] else ""))
+                    + (f" ({held_back[lane]} more kept waiting for the next run, at no extra cost)" if held_back[lane] else ""))
         for run_rec in data["runs"][cid][:1]:
             run_rec["target"] = target
         names = {"podcast": "podcast guests and speakers", "hiring": "hiring companies"}
@@ -1067,6 +1113,35 @@ def do_run(cid, which, amount=None):
         except Exception as e:  # noqa: BLE001
             print(f"summary error: {e}", flush=True)
         RUNS[cid]["running"] = False
+
+
+POOL_DAYS = 30
+
+
+def pool_take(cid, lane, idx, leads):
+    """People or companies kept from earlier runs that are still new. Old entries drop off after 30 days."""
+    data = load()
+    pool = data.setdefault("pool", {}).setdefault(cid, {}).get(lane, [])
+    cutoff = time.time() - POOL_DAYS * 86400
+    keep = []
+    for r in pool:
+        try:
+            t = calendar.timegm(time.strptime(r.get("pooled", now()), "%Y-%m-%dT%H:%M:%SZ"))
+        except ValueError:
+            t = time.time()
+        if t >= cutoff and r["key"] not in leads and not is_contacted(r, idx):
+            keep.append(r)
+    return keep
+
+
+def pool_put(cid, lane, rows):
+    """Keep the leftovers of a run (good fits over the target, and anyone not scored yet) for the next run."""
+    data = load()
+    by = {r["key"]: r for r in rows}
+    data.setdefault("pool", {}).setdefault(cid, {})[lane] = [
+        {**{k: v for k, v in r.items() if k not in ("status", "run_id")}, "pooled": r.get("pooled") or now()}
+        for r in list(by.values())[:int(os.environ.get("POOL_MAX", "1500"))]]
+    save()
 
 
 def run_summary(cid, which, new_count, log):
