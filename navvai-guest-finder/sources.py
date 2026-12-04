@@ -677,26 +677,38 @@ def cheap_find_speakers(topic, countries, angle, place="", icp_summary="", pages
     hits = serper_search(q) or []
     skip = skip_urls if skip_urls is not None else set()
     junk = ("linkedin.com", "youtube.com", "facebook.com", "twitter.com", "x.com", "instagram.com", "wikipedia.org", "reddit.com")
-    rows, read = [], 0
+    picks = []
     for h in hits:
-        if read >= pages:
+        if len(picks) >= pages:
             break
         u = h["link"]
         if u in skip or any(j in u for j in junk):
             continue
         skip.add(u)
+        picks.append(h)
+
+    def one(h):
         try:
-            txt = page_text(u)
+            txt = page_text(h["link"])
         except SourceError:
-            continue
+            return None
         if len(txt) < 400 or "speaker" not in txt.lower():
-            continue
-        read += 1
+            return None
         page_event = re.split(r"\s+[|\-–—:]\s+", h.get("title") or "")[0].strip()[:90]
-        for r in claude_names_from_page(txt, u, icp_summary):
+        out = []
+        for r in claude_names_from_page(txt, h["link"], icp_summary):
             if not r["event"] or r["event"].strip().lower() in ("event", "events", "speakers", "agenda"):
                 r["event"] = page_event or r["event"]
-            rows.append(r)
+            out.append(r)
+        return out
+
+    from concurrent.futures import ThreadPoolExecutor
+    rows, read = [], 0
+    with ThreadPoolExecutor(max_workers=4) as pool:  # the pages of one search are read at the same time
+        for got in pool.map(one, picks):
+            if got is not None:
+                read += 1
+                rows += got
     return rows, read
 
 

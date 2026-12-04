@@ -125,7 +125,7 @@ def run_podcast(icp, log, host_names=None):
         try:
             items = sources.read_feed(s["feed"])
         except sources.SourceError as e:
-            log(f"Skipped feed {s['name']}: {e}")
+            log(f"Skipped feed {s['name']}: {str(e).splitlines()[0][:90] if str(e) else 'not readable'}")
             continue
         for it in items:
             if _within(it["date"], lookback):
@@ -143,7 +143,7 @@ def run_podcast(icp, log, host_names=None):
 
     # newest first, and only as many as the target needs, so a small run is not slowed by thousands of episodes
     episodes.sort(key=lambda e: (bool(e.get("tagged_guests")), e.get("date") or ""), reverse=True)
-    cap = max(300, want * int(os.environ.get("EPISODES_PER_GUEST", "25")))
+    cap = max(400, want * int(os.environ.get("EPISODES_PER_GUEST", "40")))
     if len(episodes) > cap:
         log(f"Reading the newest {cap} episodes, enough for {want} people")
         episodes = episodes[:cap]
@@ -467,7 +467,7 @@ class SpeakerSearch:
 
         from concurrent.futures import ThreadPoolExecutor
         raw = []
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=8) as pool:
             for f in [pool.submit(one, j) for j in batch]:
                 try:
                     t, got = f.result()

@@ -1280,7 +1280,7 @@ def daily_loop():
 LOW = {"Apify": float(os.environ.get("LOW_APIFY_USD", "5")),
        "Anymailfinder": float(os.environ.get("LOW_ANYMAILFINDER_CREDITS", "200")),
        "Prospeo": float(os.environ.get("LOW_PROSPEO_CREDITS", "100"))}
-WHAT_FOR = {"Apify": "the job search for hiring companies and the cheap email pattern check",
+WHAT_FOR = {"Apify": "the LinkedIn job search for hiring companies",
             "Anymailfinder": "finding emails when the cheaper checks miss, and every hiring decision maker",
             "Prospeo": "the second email lookup, before Anymailfinder (only when USE_PROSPEO is on)"}
 
