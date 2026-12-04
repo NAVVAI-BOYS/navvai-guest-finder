@@ -539,6 +539,9 @@ body:not(.running) .log::after{display:none}
       <p class="sub">Checked every 6 hours. When one runs low you get a red alert here and an email, before it runs out.</p>
       <div id="balList" class="mut">Not checked yet</div>
       <div class="toolbar" style="margin-top:8px"><button class="btn ghost small" id="balBtn" type="button">Check now</button></div>
+      <h2 style="margin-top:18px">Run log link</h2>
+      <p class="sub">A private address with the full logs of the last runs. Paste it to Claude to check speed and cost. Anyone with the link can read the logs, so keep it to yourself.</p>
+      <input id="logsUrl" readonly onclick="this.select()" style="width:100%;border:1px solid #DCE2EA;border-radius:10px;padding:9px 10px">
       <h2 style="margin-top:18px">Reply alerts</h2>
       <p class="sub">When a lead replies, you get an email saying who they are, whether they are a podcast guest, speaker or hiring company (and the role), why they were picked and what we sent. In Instantly go to Settings, Integrations, Webhooks, add this address and pick the Reply received event. One address works for every client.</p>
       <div class="grid2">
@@ -1030,6 +1033,7 @@ const LISTS = ["podcast_topics", "titles", "industries", "hiring_roles", "watch_
 const NUMS = ["max_search_usd", "weekly_goal_podcast", "weekly_goal_hiring", "target_podcast", "target_hiring", "event_months", "min_score", "min_shows", "lookback_days", "max_shows", "max_jobs_per_search", "min_employees", "max_employees", "max_usd"];
 function fillSettings() {
   api("/api/balances").then(showBalances).catch(() => {});
+  if (!$("#logsUrl").value) api("/api/logs-url").then(r => { $("#logsUrl").value = r.url; }).catch(() => {});
   if (!$("#hookUrl").value) api("/api/hook-url").then(r => { $("#hookUrl").value = r.url; }).catch(() => {});
   const c = client(); if (!c) return;
   $("#s_name").value = c.name; $("#s_summary").value = c.icp.summary || "";

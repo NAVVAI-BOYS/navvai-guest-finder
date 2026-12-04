@@ -141,19 +141,28 @@ def run_podcast(icp, log, host_names=None):
     log(f"Read {len(episodes)} episodes from the last {lookback} days"
         + (f", {tagged} with the guest named in the feed's own guest tag" if tagged else ""))
 
+    # newest first, and only as many as the target needs, so a small run is not slowed by thousands of episodes
+    episodes.sort(key=lambda e: (bool(e.get("tagged_guests")), e.get("date") or ""), reverse=True)
+    cap = max(300, want * int(os.environ.get("EPISODES_PER_GUEST", "25")))
+    if len(episodes) > cap:
+        log(f"Reading the newest {cap} episodes, enough for {want} people")
+        episodes = episodes[:cap]
+
     parsed = [None] * len(episodes)
     used_ai = False
     try:
-        for start in range(0, len(episodes), 40):
-            chunk = episodes[start:start + 40]
-            got = sources.claude_extract(chunk)
-            if got is None:
-                break
-            used_ai = True
-            parsed[start:start + len(chunk)] = got
-            done = min(start + 40, len(episodes))
-            if done < len(episodes) and (start // 40) % 3 == 2:
-                log(f"Reading guest names: {done} of {len(episodes)} episodes")
+        from concurrent.futures import ThreadPoolExecutor
+        starts = list(range(0, len(episodes), 40))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs = [(st, pool.submit(sources.claude_extract, episodes[st:st + 40])) for st in starts]
+            for n, (st, f) in enumerate(futs):
+                got = f.result()
+                if got is None:
+                    continue
+                used_ai = True
+                parsed[st:st + len(got)] = got
+                if n % 5 == 4 and n + 1 < len(futs):
+                    log(f"Reading guest names: {min(st + 40, len(episodes))} of {len(episodes)} episodes")
     except sources.SourceError as e:
         log(f"AI guest reading failed, using pattern matching instead: {e}")
         alerts.check("Anthropic", e)
@@ -556,3 +565,44 @@ def merge_people(guests, speakers):
                 g[k] = s[k]
     guests.sort(key=lambda x: (x.get("shows", 0) + x.get("events", 0), x.get("last_seen") or ""), reverse=True)
     return guests
+
+
+# ---------------------------------------------------------------- free pre filter, before any website is read or scored
+
+SENIOR = re.compile(r"\b(founder|co ?founder|ceo|chief|president|owner|partner|principal|managing director|md|"
+                    r"cxo|cto|cfo|coo|cmo|cro|cpo|ciso|cio|vp|vice president|svp|evp|head of|head|director|gm|general manager|"
+                    r"advisor|adviser|banker|cpa|attorney|lawyer|broker|lender)\b", re.I)
+NOT_ICP = re.compile(r"\b(coach|coaching|author|professor|lecturer|student|intern|recruiter|journalist|reporter|editor|"
+                     r"influencer|podcaster|host of|speaker|keynote speaker|investor|venture capitalist|vc|angel|"
+                     r"analyst|associate|assistant|coordinator|specialist|representative|consultant|freelance|"
+                     r"retired|ambassador|evangelist|advocate|mayor|senator|governor|minister)\b", re.I)
+BIG = {"google", "alphabet", "microsoft", "amazon", "aws", "apple", "meta", "facebook", "ibm", "oracle", "salesforce",
+       "deloitte", "accenture", "pwc", "ey", "ernst young", "kpmg", "mckinsey", "bcg", "bain", "jpmorgan", "jp morgan",
+       "goldman sachs", "morgan stanley", "walmart", "cisco", "intel", "nvidia", "adobe", "sap", "linkedin", "netflix"}
+
+
+def prefilter_people(people, icp, log=None):
+    """Drop, for free, people whose title or company is clearly outside a guest ICP: junior titles, coaches, authors,
+    investors, consultants and staff of very large corporations. Empty titles are kept and scored as usual."""
+    if os.environ.get("PREFILTER", "1") != "1" or icp.get("prefilter") is False:
+        return 0
+    dropped = 0
+    for p in people:
+        if "score" in p:
+            continue
+        title = (p.get("title") or "").strip()
+        company = norm(p.get("company") or "")
+        why = ""
+        if company in BIG:
+            why = "Works at a very large corporation"
+        elif title and NOT_ICP.search(title) and not re.search(r"\b(founder|ceo|owner)\b", title, re.I):
+            why = "Title outside the guest ICP"
+        elif title and not SENIOR.search(title):
+            why = "Not a senior title"
+        if why:
+            p["score"], p["band"] = 0.0, "Not a fit"
+            p["score_reasons"] = [{"points": 0.0, "max": 10.0, "label": "Quick check", "note": why + f": {title or company}"}]
+            dropped += 1
+    if dropped and log:
+        log(f"Left out {dropped} people on title or company alone, before any paid scoring")
+    return dropped

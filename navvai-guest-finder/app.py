@@ -905,13 +905,16 @@ def find_until_target(cid, icp, people, log, run_id=None):
     score at or above the floor. Stops early only for a real reason, and says which."""
     want = target_for(icp, "podcast")
     floor = float(icp.get("min_score") or 7)
-    leads_now = load()["leads"].get(cid, {})
+    # a fixed list of who was already there before this run: the progress saves below add this run's people
+    # to the store, and they must keep counting as new or the search never reaches the target
+    leads_now = {k for k, l in load()["leads"].get(cid, {}).items() if not run_id or l.get("run_id") != run_id}
     idx = contacted_index(cid)
 
     def is_new(r):
         return r["key"] not in leads_now and not is_contacted(r, idx)
 
     def score_and_count():
+        lanes.prefilter_people([p for p in people if is_new(p)], icp, log)
         todo = [p for p in people if is_new(p) and "score" not in p]
         enrich.enrich(todo, icp, log)
         return sum(1 for p in people if is_new(p) and p.get("score", 0) >= floor)
@@ -919,6 +922,7 @@ def find_until_target(cid, icp, people, log, run_id=None):
     good = score_and_count()
     log(f"Podcast guests: {good} new people at {floor:g}+ of the {want} wanted. Now searching events for the rest")
     search = lanes.SpeakerSearch(icp, log, icp.get("host_names"), Wallet())
+    RUNS.setdefault(cid, {})["search"] = search
     if run_id:
         save_progress(cid, people, floor, want, run_id, is_new)
     start_good = good
@@ -972,6 +976,7 @@ def do_run(cid, which, amount=None):
             log("Podcast guests: searching shows")
             people = lanes.run_podcast(icp, log, icp.get("host_names"))
             results += find_until_target(cid, icp, people, log, run_id)
+            RUNS[cid]["t_podcast"] = time.time()
         if "hiring" in which and not RUNS.get(cid, {}).get("stop"):
             log("Hiring: pulling job ads")
             results += lanes.run_hiring(icp, log)
@@ -1037,7 +1042,7 @@ def do_run(cid, which, amount=None):
             del leads[k]  # progress saves that the final pick replaced with better people
         c["last_run"] = now()
         data["runs"].setdefault(cid, []).insert(0, {"date": now(), "lanes": which, "found": found, "new": new_count,
-                                                    "log": log_lines[-40:]})
+                                                    "log": log_lines[-40:], "run_id": run_id})
         data["runs"][cid] = data["runs"][cid][:30]
         save()
         for lane, label, more in (("podcast", "podcast guests and speakers", "add podcast or event topics, add countries or look back further"),
@@ -1056,7 +1061,76 @@ def do_run(cid, which, amount=None):
     except Exception as e:  # noqa: BLE001
         log(f"Run stopped: {e}")
     finally:
+        try:
+            run_summary(cid, which, new_count, log)
+            keep_full_log(cid, run_id, which, log_lines)
+        except Exception as e:  # noqa: BLE001
+            print(f"summary error: {e}", flush=True)
         RUNS[cid]["running"] = False
+
+
+def run_summary(cid, which, new_count, log):
+    """One line on time and spend, so every run can be compared."""
+    r = RUNS.get(cid, {})
+    t0 = calendar.timegm(time.strptime(r["started"], "%Y-%m-%dT%H:%M:%SZ")) if r.get("started") else time.time()
+    mins = (time.time() - t0) / 60
+    search = r.get("search")
+    spent = search.spent if search else 0.0
+    rounds = search.round if search else 0
+    parts = [f"took {mins:.1f} min"]
+    if "podcast" in which:
+        if r.get("t_podcast"):
+            parts.append(f"podcast lane {(r['t_podcast'] - t0) / 60:.1f} min")
+        parts.append(f"event search {rounds} rounds, ${spent:.2f}")
+        if new_count.get("podcast"):
+            parts.append(f"${spent / new_count['podcast']:.2f} event spend per new person")
+    parts.append("new: " + ", ".join(f"{n} {l}" for l, n in new_count.items() if l in which))
+    log("Summary: " + "; ".join(parts) + ". AI reading and scoring add a few cents a person on top")
+
+
+def keep_full_log(cid, run_id, which, lines):
+    """Keep the whole log of the run, including stopped ones, for the run log link."""
+    data = load()
+    runs = data["runs"].setdefault(cid, [])
+    rec = next((x for x in runs if x.get("run_id") == run_id), None)
+    if not rec:
+        rec = {"date": now(), "lanes": which, "run_id": run_id, "stopped": True}
+        runs.insert(0, rec)
+    rec["full_log"] = list(lines)[-600:]
+    data["runs"][cid] = runs[:30]
+    save()
+
+
+def logs_token():
+    import hashlib
+    seed = os.environ.get("HOOK_SECRET") or ADMIN_KEY or app.secret_key or "guest-finder"
+    return hashlib.sha256(("run-logs:" + str(seed)).encode()).hexdigest()[:24]
+
+
+@app.get("/logs/<token>")
+def run_logs(token):
+    """The last runs' full logs as plain text, at a private address, so they can be shared to check speed and cost."""
+    if not hmac.compare_digest(token, logs_token()):
+        return Response("Not found", status=404)
+    data = load()
+    rows = []
+    for cid, runs in data.get("runs", {}).items():
+        name = data["clients"].get(cid, {}).get("name", cid)
+        for r in runs[:5]:
+            rows.append((r.get("date", ""), name, r))
+    rows.sort(key=lambda x: x[0], reverse=True)
+    out = []
+    for date, name, r in rows[:int(request.args.get("n", "6"))]:
+        out.append(f"===== {name} | {date} | lanes {', '.join(r.get('lanes') or [])} | new {r.get('new', {})}"
+                   + (" | stopped" if r.get("stopped") else ""))
+        out += r.get("full_log") or r.get("log") or []
+        out.append("")
+    return Response("\n".join(out) or "No runs yet", mimetype="text/plain")
+
+
+@app.get("/api/logs-url")
+def logs_url():
+    return jsonify(url=request.host_url.rstrip("/").replace("http://", "https://") + f"/logs/{logs_token()}")
 
 
 @app.post("/api/clients/<cid>/run")
