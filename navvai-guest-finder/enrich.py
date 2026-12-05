@@ -146,6 +146,27 @@ def judge(leads, sites, icp, log):
     log(f"AI read {done} of {len(leads)} company websites against the ICP")
 
 
+def _norm_co(x):
+    x = re.sub(r"[^a-z0-9 ]", " ", (x or "").lower())
+    x = re.sub(r"\b(inc|llc|ltd|co|corp|corporation|company|technologies|technology|group|the)\b", " ", x)
+    return " ".join(x.split())
+
+
+def target_match(lead, icp):
+    """The target list entry this lead's company matches, by website or name, or ''."""
+    targets = icp.get("target_companies") or []
+    if not targets:
+        return ""
+    dom = (lead.get("domain") or "").lower().replace("www.", "")
+    name = _norm_co(lead.get("company"))
+    for t in targets:
+        m = re.match(r"^(.*?)\s*\(([^)]+)\)\s*$", t)
+        tname, tdom = (m.group(1), m.group(2).lower()) if m else (t, "")
+        if (dom and tdom and (dom == tdom or dom.endswith("." + tdom))) or (name and name == _norm_co(tname)):
+            return t
+    return ""
+
+
 def score(lead, icp, site):
     text = " ".join([site["title"], site["about"], site["text"]]) if site else ""
     blob = " ".join([text, lead.get("industry", ""), lead.get("about", ""), lead.get("company", ""), lead.get("title", "")])
@@ -247,7 +268,11 @@ def score(lead, icp, site):
     for x in reasons:
         x["points"], x["max"] = round(x["points"] / 10, 1), round(x["max"] / 10, 1)
     total = round(sum(x["points"] for x in reasons), 1)
-    ex = _word_hits(blob, icp.get("exclude") or [])
+    tgt = target_match(lead, icp)
+    if tgt:
+        total = max(total, 9.0)
+        reasons.append({"label": "On the client's target list", "points": 0, "max": 0, "note": tgt})
+    ex = _word_hits(blob, icp.get("exclude") or []) if not tgt else []
     if ex:
         total = min(total, 2.0)
         reasons.append({"label": "Ruled out", "points": 0, "max": 0, "note": "Mentions " + ", ".join(ex[:2])})

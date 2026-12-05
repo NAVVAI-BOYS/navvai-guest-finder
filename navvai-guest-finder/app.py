@@ -41,7 +41,7 @@ BLANK_ICP = {
     "exclude": [], "exclude_hiring": ["recruitment", "recruiting", "staffing", "talent solutions", "headhunter"],
     "min_shows": 1, "lookback_days": 365, "max_shows": 300, "min_employees": 0, "max_employees": 0,
     "max_jobs_per_search": 100, "max_usd": 2, "host_names": [], "auto_daily": False, "weekly_goal_podcast": 500, "weekly_goal_hiring": 500, "max_search_usd": 8, "watch_companies": [],
-    "target_podcast": 100, "target_hiring": 100, "min_score": 7, "event_topics": [],
+    "target_podcast": 100, "target_hiring": 100, "min_score": 7, "event_topics": [], "target_companies": [],
     "event_months": 6,
     "invite_show": "", "invite_sender": "", "invite_guests": "", "invite_ask": "Open to a quick call next week?",
     "custom_emails": False, "research_people": True, "invite_subject": "A podcast invite + {topic}", "invite_template": "",
@@ -335,6 +335,253 @@ def set_send_to_me():
 NAVVAI_LEAD_TEST = "ce964527-65f9-41ea-b37a-e943286f5407"
 
 
+SITEPRO_ICP_V2 = {
+ "summary": "SitePro channel partners: US companies excellent at one piece of the industrial stack (sensors, I/O, controllers, RTUs, telemetry radios, edge hardware, pumps and panels), regional automation distributors and reps, SCADA and controls integrators, and software or AI companies next to SCADA data, that do not sell their own SCADA or cloud platform. Water, wastewater and oil and gas first, then agriculture and industrial. Extra weight on TX, NM, OK, CO, KS, AZ, LA, Mountain West and Plains. Not national giants like Siemens, Rockwell, Schneider, Emerson, Graybar, WESCO, AECOM or Jacobs.",
+ "countries": [
+  "us"
+ ],
+ "industries": [
+  "scada",
+  "telemetry",
+  "remote monitoring",
+  "instrumentation",
+  "industrial automation",
+  "automation",
+  "controls",
+  "plc",
+  "rtu",
+  "remote i/o",
+  "modbus",
+  "mqtt",
+  "opc ua",
+  "iiot",
+  "industrial iot",
+  "sensors",
+  "sensor",
+  "flow measurement",
+  "level measurement",
+  "pumps",
+  "lift station",
+  "control panels",
+  "water",
+  "wastewater",
+  "water utility",
+  "rural water",
+  "oil and gas",
+  "oilfield",
+  "midstream",
+  "produced water",
+  "pipeline",
+  "irrigation",
+  "agriculture",
+  "edge computing",
+  "industrial networking",
+  "industrial radios",
+  "cellular",
+  "ignition",
+  "vtscada",
+  "node-red",
+  "system integrator",
+  "systems integrator",
+  "distributor",
+  "manufacturer's representative",
+  "utilities"
+ ],
+ "titles": [
+  "founder",
+  "co founder",
+  "owner",
+  "ceo",
+  "president",
+  "general manager",
+  "principal",
+  "vp sales",
+  "vp of sales",
+  "director of sales",
+  "vp business development",
+  "director of business development",
+  "channel",
+  "partner program manager",
+  "vp product",
+  "director of product",
+  "product manager",
+  "vp engineering",
+  "director of engineering",
+  "cto",
+  "chief technology officer",
+  "managing partner"
+ ],
+ "podcast_topics": [
+  "scada",
+  "industrial automation",
+  "water utility operations",
+  "wastewater technology",
+  "water industry",
+  "oil and gas automation",
+  "digital oilfield",
+  "industrial iot",
+  "iiot edge computing",
+  "system integrators",
+  "controls engineering",
+  "remote monitoring telemetry",
+  "rural water",
+  "produced water",
+  "ag tech irrigation"
+ ],
+ "event_topics": [
+  "water and wastewater technology (AWWA ACE, WEFTEC, state rural water associations)",
+  "oil and gas automation and SCADA",
+  "industrial automation and IIoT (ISA, Automate, Inductive Automation ICC)",
+  "SCADA and controls system integrators",
+  "utility technology and remote monitoring",
+  "produced water and midstream operations"
+ ],
+ "hiring_roles": [
+  "scada engineer",
+  "controls engineer",
+  "automation engineer",
+  "scada technician",
+  "instrumentation technician",
+  "automation sales",
+  "inside sales automation",
+  "channel sales manager",
+  "partner manager",
+  "business development industrial"
+ ],
+ "exclude": [
+  "staffing",
+  "recruitment",
+  "siemens",
+  "rockwell automation",
+  "schneider electric",
+  "emerson",
+  "honeywell",
+  "graybar",
+  "wesco",
+  "aecom",
+  "jacobs engineering",
+  "ge vernova",
+  "aveva"
+ ],
+ "min_employees": 5,
+ "max_employees": 2000,
+ "target_companies": [
+  "Acromag (acromag.com)",
+  "Dataforth Corporation (dataforth.com)",
+  "FreeWave Technologies (freewave.com)",
+  "XetaWave (xetawave.com)",
+  "Impact Automation (Process Control Solutions / Kiser Controls / Durkin / FS&C) (impact-automation.com)",
+  "Industrial Networking Solutions (INS) (industrialnetworking.com)",
+  "Instrumentation and Controls (IAC) (instandcontrols.com)",
+  "RUST Automation & Controls (rustco.com)",
+  "Slater Controls (slatercontrols.com)",
+  "Vector Controls and Automation Group (vectorcag.com)",
+  "Antaira Technologies (antaira.com)",
+  "Moore Industries-International (miinet.com)",
+  "ProSoft Technology (prosoft-technology.com)",
+  "Butler & Land Inc. (butlerandland.com)",
+  "A.W. Schultz Inc. (awschultz.com)",
+  "Kessler-Ellis Products (KEP) (kep.com)",
+  "APG (Automation Products Group, Inc.) (apgsensors.com)",
+  "Connection Technology Center (CTC) (ctconline.com)",
+  "NOSHOK (noshok.com)",
+  "WINSYSTEMS (winsystems.com)",
+  "A-Tech Inc. (atech-inc.com)",
+  "Heartland Controls (heartland-controls.com)",
+  "Petro-Chem Equipment Company (PCE) (pcebr.com)",
+  "The Eads Company",
+  "Electric Supply Source (ESS) (electricsupplysource.com)",
+  "AMESA (formerly Composabl) (amesa.com)",
+  "Electro-Chemical Devices (ECD) (ecdi.com)",
+  "Fox Thermal (foxthermal.com)",
+  "Hoffer Flow Controls (hofferflow.com)",
+  "L&J Technologies (ljtechnologies.com)",
+  "LabJack Corporation (labjack.com)",
+  "Levelese (levelese.com)",
+  "Maple Systems (maplesystems.com)",
+  "Sage Metering (sagemetering.com)",
+  "SignalFire Wireless Telemetry (signal-fire.com)",
+  "Smith & Loveless (smithandloveless.com)",
+  "Edge Controls LLC (edgecontrols.com)",
+  "Process Control Dynamics (PCD) (pcdsales.com)",
+  "Aces Automation (acesautomation.com)",
+  "BLOC Design-Build (KSA Engineers) (blocdesign.com)",
+  "DeCesaro Integration Services (DIS) (disscada.com)",
+  "Matador Instrument and Electrical (matadoriande.com)",
+  "SKM Engineering (skmeng.com)",
+  "Supertech Automation (supertechautomation.com)",
+  "Techneaux Technology Services (techneaux.com)",
+  "MPulse Software (mpulsesoftware.com)",
+  "Banner Engineering (bannerengineering.com)",
+  "Barksdale Control Products (barksdale.com)",
+  "Beacon EmbeddedWorks (Logic PD) (beaconembedded.com)",
+  "Critical Link (criticallink.com)",
+  "DeZURIK (dezurik.com)",
+  "Digi International (digi.com)",
+  "OleumTech Corporation (oleumtech.com)",
+  "Premio Inc. (premioinc.com)",
+  "Pyxis Lab (pyxis-lab.com)",
+  "Rajant Corporation (rajant.com)",
+  "Red Lion Controls (redlion.net)",
+  "Barr-Thorp Electric Co.",
+  "CPI Automation & Control Solutions (cpidenver.com)",
+  "Galco Industrial Electronics (galco.com)",
+  "Goble Sampson Associates (goblesampson.com)",
+  "HB Systems Inc. (hbsystemsinc.com)",
+  "KGM (Kimball Gas Measurement) (kgmgas.com)",
+  "Automation & Electronics (autoelect.com)",
+  "Control Networks Plus (controlnetworksplus.com)",
+  "Global Process Automation LLC (global-business.net)",
+  "Industrial Control Systems (ICS Joplin) (indconsys.com)",
+  "Integrity Control Services (ICS) (ics-tx.com)",
+  "Kasa Companies / Konnection (konnection.com)",
+  "NexGrade Engineering (nexgrade.com)",
+  "PLC Construction Inc (plcconstruction.com)",
+  "Prime Controls, LP (prime-controls.com)",
+  "Revere Control Systems (reverecontrol.com)",
+  "Southern Integrated Solutions & Consulting (SISC) (southernisc.com)",
+  "Tamaki Control (tamakicontrol.com)",
+  "Texas Automation Systems (TAS) (txautosys.com)",
+  "Augmentir (augmentir.ai)",
+  "Flow Software (flow-software.com)",
+  "Black Label Services (blsoil.com)",
+  "Samuel Engineering (samuelengineering.com)",
+  "Sync Automation (syncautomation.com)",
+  "TMT Solutions (tmtsolutionproviders.com)",
+  "Baird, Gilroy & Dixon LLC (BGD) (bgdeng.com)",
+  "Brown Engineers (brownengineers.net)",
+  "Control Systems Engineering (controlsystemseng.com)",
+  "HOA Solutions (hoa-solutionsinc.com)",
+  "Huffman Engineering (huffmaneng.com)",
+  "LongArm Engineering LLC (longarmeng.com)",
+  "MWControls LLC (mwcontrolsllc.com)",
+  "Diamond Maps (Benjamin A. Hill, Inc.) (diamondmaps.com)",
+  "Engage Mobilize (engagemobilize.com)",
+  "FieldEquip (fieldequip.com)",
+  "Waterly (waterly.com)",
+  "AllMax Software (allmaxsoftware.com)",
+  "Aquasight (aquasight.io)",
+  "ASTERRA (asterra.io)",
+  "Corso Systems (corsosystems.com)",
+  "eWorkOrders (eworkorders.com)",
+  "Kyvis Labs (kyvislabs.com)"
+ ]
+}
+
+
+def sitepro_icp_v2():
+    """SitePro's channel partner ICP and Top 100 target companies, from their brief of 16 Oct 2026.
+    Keeps their host names and anything set for invites; replaces the finding and scoring settings."""
+    data = load()
+    if data.get("sitepro_icp_v2") == 1:
+        return
+    for c in data["clients"].values():
+        if c["name"].strip().lower() == "sitepro":
+            c["icp"].update(SITEPRO_ICP_V2)
+    data["sitepro_icp_v2"] = 1
+    save()
+
+
 def navvai_exclude_consultancies():
     """Small consultancies and fractional services are not Navvai's buyers: rule them out when scoring."""
     data = load()
@@ -427,11 +674,14 @@ def seed():
         navvai_custom_on()
         lower_search_cap()
         navvai_exclude_consultancies()
+        sitepro_icp_v2()
         return
     for s in SEEDS:
         cid = new_id()
         icp = copy.deepcopy(BLANK_ICP)
         icp.update(s["icp"])
+        if s["name"].lower() == "sitepro":
+            icp.update(SITEPRO_ICP_V2)
         icp.update(INVITE_DEFAULTS.get(s["name"].lower(), {}))
         icp["invite_template"] = icp.get("invite_template") or DEFAULT_TEMPLATE
         icp["invite_template_hiring"] = icp.get("invite_template_hiring") or DEFAULT_HIRING_TEMPLATE
@@ -770,7 +1020,7 @@ def create_client():
 
 
 LIST_FIELDS = ["countries", "industries", "titles", "podcast_topics", "hiring_roles", "exclude", "exclude_hiring", "host_names",
-               "watch_companies", "event_topics"]
+               "watch_companies", "event_topics", "target_companies"]
 NUM_FIELDS = ["min_shows", "lookback_days", "max_shows", "min_employees", "max_employees", "max_jobs_per_search", "max_usd",
               "target_podcast", "target_hiring", "min_score", "event_months", "max_search_usd", "weekly_goal_podcast", "weekly_goal_hiring"]
 
@@ -786,7 +1036,7 @@ def update_client(cid):
         if f in icp:
             v = icp[f]
             if isinstance(v, str):
-                v = [x.strip() for x in re.split(r"[\n,]", v) if x.strip()]
+                v = [x.strip() for x in re.split(r"\n" if f == "target_companies" else r"[\n,]", v) if x.strip()]
             c["icp"][f] = [x.lower() if f == "countries" else x for x in v]
     for f in NUM_FIELDS:
         if f in icp:

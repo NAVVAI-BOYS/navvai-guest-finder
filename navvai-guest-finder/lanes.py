@@ -584,7 +584,8 @@ def merge_people(guests, speakers):
 
 SENIOR = re.compile(r"\b(founder|co ?founder|ceo|chief|president|owner|partner|principal|managing director|md|"
                     r"cxo|cto|cfo|coo|cmo|cro|cpo|ciso|cio|vp|vice president|svp|evp|head of|head|director|gm|general manager|"
-                    r"advisor|adviser|banker|cpa|attorney|lawyer|broker|lender)\b", re.I)
+                    r"advisor|adviser|banker|cpa|attorney|lawyer|broker|lender|product manager|program manager|channel manager|"
+                    r"partner manager|partnerships manager|sales manager)\b", re.I)
 NOT_ICP = re.compile(r"\b(coach|coaching|author|professor|lecturer|student|intern|recruiter|journalist|reporter|editor|"
                      r"influencer|podcaster|host of|speaker|keynote speaker|investor|venture capitalist|vc|angel|"
                      r"analyst|associate|assistant|coordinator|specialist|representative|consultant|freelance|"
@@ -602,6 +603,9 @@ def prefilter_people(people, icp, log=None):
     dropped = 0
     for p in people:
         if "score" in p:
+            continue
+        import enrich as _en
+        if _en.target_match(p, icp):
             continue
         title = (p.get("title") or "").strip()
         company = norm(p.get("company") or "")

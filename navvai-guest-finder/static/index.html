@@ -475,6 +475,7 @@ body:not(.running) .log::after{display:none}
         <div>
           <label class="f">Roles companies are hiring for <small>hires the client's offer could replace or support</small></label><textarea placeholder="head of marketing&#10;demand generation&#10;head of partnerships" id="s_hiring_roles"></textarea>
           <label class="f">Companies to watch <small>checked free on their own careers page, e.g. greenhouse:acme or lever:acme</small></label><textarea placeholder="greenhouse:acme&#10;lever:northwind&#10;ashby:brightpath" id="s_watch_companies"></textarea>
+          <label class="f">Target companies <small>one per line, Company (website). Anyone found at these scores at least 9 and is never ruled out</small></label><textarea placeholder="Acromag (acromag.com)&#10;FreeWave (freewave.com)" id="s_target_companies"></textarea>
           <label class="f">Words that rule a lead out <small>both lanes</small></label><textarea placeholder="agency&#10;staffing" id="s_exclude"></textarea>
         </div>
       </div>
@@ -1029,7 +1030,7 @@ $("#syncBtn").onclick = async () => {
 
 // ---------------------------------------------------------------- settings
 const INVITE = ["invite_show", "invite_sender", "invite_subject", "invite_template", "invite_subject_hiring", "invite_template_hiring"];
-const LISTS = ["podcast_topics", "titles", "industries", "hiring_roles", "watch_companies", "event_topics", "exclude", "exclude_hiring", "countries", "host_names"];
+const LISTS = ["podcast_topics", "titles", "industries", "hiring_roles", "watch_companies", "event_topics", "exclude", "exclude_hiring", "countries", "host_names", "target_companies"];
 const NUMS = ["max_search_usd", "weekly_goal_podcast", "weekly_goal_hiring", "target_podcast", "target_hiring", "event_months", "min_score", "min_shows", "lookback_days", "max_shows", "max_jobs_per_search", "min_employees", "max_employees", "max_usd"];
 function fillSettings() {
   api("/api/balances").then(showBalances).catch(() => {});
