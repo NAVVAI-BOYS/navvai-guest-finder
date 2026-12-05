@@ -193,7 +193,7 @@ def score(lead, icp, site):
         elif t:
             add("Seniority", 0, 20, f"{t} is not one of your titles")
         else:
-            add("Seniority", 10, 20, "Title not stated" + (" on the event page" if lead.get("source") == "events" else " in the episodes"))
+            add("Seniority", 10, 20, "Title not stated" + (" on the event page" if lead.get("source") == "events" else " where they were found" if lead.get("source") == "presence" else " in the episodes"))
     else:
         add("Seniority", 20, 20, "We invite the CEO and the head of " + (lead.get("invite") or ["ceo", "the area"])[-1])
 
@@ -249,11 +249,13 @@ def score(lead, icp, site):
 
     # 6 how strong the reason to reach out is
     if lead["lane"] in ("podcast", "speakers"):
-        n, e = lead.get("shows", 0), lead.get("events", 0)
+        n, e, w = lead.get("shows", 0), lead.get("events", 0), lead.get("posts", 0)
         parts = ([f"guest on {n} {'show' if n == 1 else 'shows'} lately"] if n else []) + \
-                ([f"speaking at {e} {'event' if e == 1 else 'events'}"] if e else [])
-        strong = n >= 3 or e >= 2 or (n and e)
-        pts = 10 if strong else 7 if e or n == 2 else 4
+                ([f"speaking at {e} {'event' if e == 1 else 'events'}"] if e else []) + \
+                ([f"writes or posts about the topic ({w} found)"] if w else [])
+        kinds = sum(1 for x in (n, e, w) if x)
+        strong = n >= 3 or e >= 2 or w >= 3 or kinds >= 2
+        pts = 10 if strong else 7 if e or n == 2 or w == 2 else 4
         add("Reason to reach out", pts, 10, " and ".join(parts).capitalize() or "Seen once")
     else:
         n = lead.get("open_roles", 0)

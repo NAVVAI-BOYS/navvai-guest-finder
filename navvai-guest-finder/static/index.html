@@ -361,7 +361,7 @@ body:not(.running) .log::after{display:none}
     <div class="lanes">
       <div class="lane on" data-lane="podcast">
         <h2><span class="dot"></span><span class="lico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/></svg></span>Podcast guests and speakers</h2>
-        <p>People in the ICP who have been a guest on other shows or are speaking at events. They already say yes to being on stage.</p>
+        <p>People in the ICP who have been a guest on other shows, speak at events, or write and post about their field. They already put themselves out there.</p>
         <div class="runrow">
           <label>Find <select data-amt="podcast" aria-label="How many people"></select> new</label>
           <button class="btn" data-run="podcast">Find people</button>
@@ -763,8 +763,10 @@ function pollRun() {
 const FILTERS = [["new", "New"], ["ready", "Ready to send"], ["no_email", "No email found"], ["contacted", "Sent"], ["exported", "Exported"], ["skipped", "Skipped"], ["all", "All"]];
 function leadType(l) {
   if (l.lane === "hiring") return ["Hiring company", "t-hire"];
-  if (l.shows && l.events) return ["Podcast guest and speaker", "t-both"];
+  const parts = [l.shows ? "Podcast guest" : "", l.events ? "speaker" : "", l.posts ? "writer" : ""].filter(Boolean);
+  if (parts.length > 1) return [parts.join(", ").replace(/^./, c => c.toUpperCase()).replace(/, ([^,]*)$/, " and $1"), "t-both"];
   if (l.events) return ["Event speaker", "t-spk"];
+  if (l.posts) return ["Writer and poster", "t-spk"];
   return ["Podcast guest", "t-pod"];
 }
 
@@ -773,7 +775,7 @@ function renderLaneTabs() {
   const tot = lane => Object.values(c.counts[lane] || {}).reduce((a, b) => a + b, 0);
   $("#laneTabs").innerHTML = `<button data-lt="podcast" class="${S.lane !== "hiring" ? "on" : ""}">Podcast guests and speakers <i>${tot("podcast")}</i></button>`
     + `<button data-lt="hiring" class="${S.lane === "hiring" ? "on" : ""}">Hiring companies <i>${tot("hiring")}</i></button>`
-    + (S.lane !== "hiring" ? `<span class="subtype">Show: ${[["all", "All"], ["pod", "Podcast guests"], ["spk", "Event speakers"]].map(([v, t]) =>
+    + (S.lane !== "hiring" ? `<span class="subtype">Show: ${[["all", "All"], ["pod", "Podcast guests"], ["spk", "Event speakers"], ["post", "Writers and posters"]].map(([v, t]) =>
         `<button data-sub="${v}" class="${(S.sub || "all") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : "");
   $$("#laneTabs [data-lt]").forEach(b => b.onclick = () => selectLane(b.dataset.lt));
   $$("#laneTabs [data-sub]").forEach(b => b.onclick = () => { S.sub = b.dataset.sub; renderLaneTabs(); renderLeads(); });
@@ -833,7 +835,7 @@ const STATUS = {new: "New", ready: "Ready to send", no_email: "No email found", 
 function renderLeads() {
   $("#reopenBtn").style.display = ["contacted", "exported", "skipped", "no_email", "all"].includes(S.status) ? "" : "none";
   const isP = S.lane !== "hiring";
-  const rows = S.q ? S.leads : S.leads.filter(l => !isP || !S.sub || S.sub === "all" || (S.sub === "pod" ? l.shows : l.events));
+  const rows = S.q ? S.leads : S.leads.filter(l => !isP || !S.sub || S.sub === "all" || (S.sub === "pod" ? l.shows : S.sub === "post" ? l.posts : l.events));
   $("#selAll").checked = rows.length && rows.every(l => S.sel.has(l.key));
   const n = S.sel.size;
   $("#findBtn").textContent = n ? `Find emails (${n})` : "Find emails";
@@ -855,7 +857,7 @@ function renderLeads() {
     const facts = [site ? `<a href="https://${esc(site)}" target="_blank" rel="noopener">${esc(site)}</a>` : `<span>No website found</span>`,
       l.employees ? `<span>${esc(l.employees)} staff</span>` : "", l.industry ? `<span>${esc(l.industry)}</span>` : "", l.hq ? `<span>${esc(l.hq)}</span>` : ""].filter(Boolean).join("");
     const ev = (l.evidence || [])[0];
-    const why1 = [l.shows ? `guest on ${l.shows} ${l.shows === 1 ? "show" : "shows"}` : "", l.events ? `speaking at ${l.events} ${l.events === 1 ? "event" : "events"}` : ""].filter(Boolean).join(" and ");
+    const why1 = [l.shows ? `guest on ${l.shows} ${l.shows === 1 ? "show" : "shows"}` : "", l.events ? `speaking at ${l.events} ${l.events === 1 ? "event" : "events"}` : "", l.posts ? `writes or posts about it (${l.posts})` : ""].filter(Boolean).join(" and ");
     const because = isP
       ? `Found because: ${why1}${ev ? `, latest <a href="${esc(ev.url)}" target="_blank" rel="noopener">${esc(ev.label.split(": ")[0])}</a>` : ""}`
       : `Found because: hiring ${esc(l.hiring_for)}${ev ? ` (<a href="${esc(ev.url)}" target="_blank" rel="noopener">job ad</a>)` : ""}${l.open_roles > 1 ? `, ${l.open_roles} roles open` : ""}`;

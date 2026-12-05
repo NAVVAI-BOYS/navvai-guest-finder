@@ -74,6 +74,33 @@ def _within(date, days):
     return (dt.date.today() - d).days <= days
 
 
+def source_map(icp, log):
+    """Where this ICP's people show up (named podcasts, events, publications, hashtags). Made once and kept a month."""
+    m = icp.get("source_map") or {}
+    try:
+        fresh = m.get("made") and (dt.date.today() - dt.date.fromisoformat(m["made"])).days < int(os.environ.get("SOURCE_MAP_DAYS", "30"))
+    except ValueError:
+        fresh = False
+    if fresh:
+        return m
+    if os.environ.get("SOURCE_MAP", "1") != "1":
+        return m
+    try:
+        got = sources.claude_source_map(icp.get("summary", ""), (icp.get("podcast_topics") or []) + (icp.get("event_topics") or []),
+                                        icp.get("titles") or [], icp.get("countries") or ["us"])
+    except sources.SourceError as e:
+        log(f"Could not map where these people show up: {str(e)[:120]}")
+        return m
+    if not got:
+        return m
+    icp["source_map"] = got
+    icp["_source_map_new"] = True
+    log(f"Mapped where these people show up: {len(got['podcasts'])} named podcasts, {len(got['events'])} events, "
+        f"{len(got['publications'])} publications and {len(got['hashtags'])} LinkedIn hashtags, "
+        f"for example {', '.join((got['events'] + got['podcasts'])[:4])}")
+    return got
+
+
 # ------------------------------------------------------------ podcast lane
 
 def run_podcast(icp, log, host_names=None):
@@ -87,7 +114,35 @@ def run_podcast(icp, log, host_names=None):
     pi_count = 0
     yt_eps = []
     ep_hits = []
-    for term in icp.get("podcast_topics") or []:
+    topics = list(icp.get("podcast_topics") or [])
+    extra = []
+    if topics and os.environ.get("EXPAND_TERMS", "1") == "1":
+        try:
+            extra = sources.claude_expand_terms(icp.get("summary", ""), topics, int(os.environ.get("EXTRA_TERMS", "25"))) or []
+        except sources.SourceError as e:
+            log(f"Could not widen the search terms: {str(e)[:120]}")
+        if extra:
+            log(f"Widened the search with {len(extra)} more terms, such as {', '.join(extra[:4])}")
+    yt_left = int(os.environ.get("YT_MAX_SEARCHES", "30"))
+    smap = source_map(icp, log)
+    named = 0
+    for name in smap.get("podcasts") or []:
+        try:
+            got = sources.search_shows(name, (icp.get("countries") or ["us"])[0], 3)
+        except sources.SourceError:
+            continue
+        want_words = set(norm(name).split()) - {"the", "podcast", "show", "a", "of", "and"}
+        for sh in got[:3]:
+            have = set(norm(sh["name"]).split())
+            if want_words and len(want_words & have) >= max(1, len(want_words) // 2):
+                sh["named"] = True
+                if sh["id"] not in shows:
+                    named += 1
+                shows[sh["id"]] = sh
+                break
+    if named:
+        log(f"Found {named} of the {len(smap.get('podcasts') or [])} named podcasts these people go on")
+    for term in topics + extra:
         for c in countries:
             try:
                 for s in sources.search_shows(term, c, per_term):
@@ -108,29 +163,60 @@ def run_podcast(icp, log, host_names=None):
                         pi_count += 1
         except sources.SourceError as e:
             log(f"Podcast Index search failed for '{term}': {e}")
+        if yt_left > 0:
+            try:
+                got = sources.youtube_episodes(term, lookback)
+                yt_left -= 1
+                if got is not None:
+                    yt_eps += got
+                else:
+                    yt_left = 0
+            except sources.SourceError as e:
+                log(f"YouTube search failed for '{term}': {e}")
+                if "quota" in str(e).lower() or "403" in str(e):
+                    yt_left = 0
+    # people at the client's target companies who have been on any podcast, found by name across every show
+    by_company = []
+    for t in (icp.get("target_companies") or [])[: int(os.environ.get("TARGET_PERSON_SEARCHES", "120"))]:
+        name = re.sub(r"\s*\([^)]*\)\s*$", "", t).strip()
+        if len(name) < 4:
+            continue
         try:
-            got = sources.youtube_episodes(term, lookback)
-            if got is not None:
-                yt_eps += got
+            got = sources.podcastindex_byperson(f'"{name}"', 30)
         except sources.SourceError as e:
-            log(f"YouTube search failed for '{term}': {e}")
-    log(f"Found {len(shows)} shows across {len(icp.get('podcast_topics') or [])} topics"
+            log(f"Podcast Index name search failed for {name}: {str(e)[:100]}")
+            continue
+        if got is None:
+            break
+        by_company += got
+    if by_company:
+        log(f"{len(by_company)} episodes name one of the {len(icp.get('target_companies') or [])} target companies")
+    log(f"Found {len(shows)} shows across {len(topics) + len(extra)} search terms"
         + (f" ({pi_count} extra from Podcast Index)" if pi_count else "")
         + (f", plus {len(yt_eps)} YouTube episodes" if yt_eps else "")
         + (f", plus {len(ep_hits)} matching episodes from Apple's episode search" if ep_hits else ""))
 
     episodes = []
     max_shows = max(int(icp.get("max_shows") or 300), want * 3)
-    for s in list(shows.values())[:max_shows]:
+    strong_words = (icp.get("industries") or []) + topics
+    deep = int(os.environ.get("DEEP_FEED_ITEMS", "150"))
+    deep_n = 0
+    for s in sorted(shows.values(), key=lambda x: not x.get("named"))[:max_shows]:
+        # a show whose name is squarely on the ICP is read further back, since most of its guests will fit
+        n_items = deep if (s.get("named") or _hits(s.get("name", ""), strong_words)) else 60
+        deep_n += n_items == deep
         try:
-            items = sources.read_feed(s["feed"])
+            items = sources.read_feed(s["feed"], n_items)
         except sources.SourceError as e:
             log(f"Skipped feed {s['name']}: {str(e).splitlines()[0][:90] if str(e) else 'not readable'}")
             continue
         for it in items:
             if _within(it["date"], lookback):
                 episodes.append({**it, "show": s})
+    if deep_n:
+        log(f"Read {deep_n} shows that are squarely on the ICP further back, up to {deep} episodes each")
     episodes += [e for e in yt_eps if _within(e["date"], lookback)]
+    episodes += [e for e in by_company if _within(e["date"], max(lookback, 730))]
     seen_eps = {(e["show"]["id"], norm(e["title"])) for e in episodes}
     for e in ep_hits:
         k = (e["show"]["id"], norm(e["title"]))
@@ -142,10 +228,19 @@ def run_podcast(icp, log, host_names=None):
         + (f", {tagged} with the guest named in the feed's own guest tag" if tagged else ""))
 
     # newest first, and only as many as the target needs, so a small run is not slowed by thousands of episodes
-    episodes.sort(key=lambda e: (bool(e.get("tagged_guests")), e.get("date") or ""), reverse=True)
-    cap = max(400, want * int(os.environ.get("EPISODES_PER_GUEST", "40")))
+    for e in by_company:
+        e["target"] = True
+    # most relevant first, not newest first: an episode that talks about the ICP's own industry and topics beats a new
+    # episode of a loosely matched show, which matters most for a narrow ICP
+    rel_words = (icp.get("industries") or []) + topics + extra
+    for e in episodes:
+        e["_rel"] = len(_hits(e["title"] + " " + e["desc"], rel_words)) + 2 * bool(e["show"].get("named"))
+    episodes.sort(key=lambda e: (bool(e.get("target")), min(e["_rel"], 3), bool(e.get("tagged_guests")), e.get("date") or ""),
+                  reverse=True)
+    on_topic = sum(1 for e in episodes if e["_rel"])
+    cap = max(int(os.environ.get("MIN_EPISODES", "1500")), want * int(os.environ.get("EPISODES_PER_GUEST", "40")))
     if len(episodes) > cap:
-        log(f"Reading the newest {cap} episodes, enough for {want} people")
+        log(f"Reading the {cap} most relevant episodes ({on_topic} of {len(episodes)} mention the ICP's industry or topics)")
         episodes = episodes[:cap]
 
     parsed = [None] * len(episodes)
@@ -414,6 +509,16 @@ def _event_from_url(url):
         return "Event"
 
 
+def _mix(*lists):
+    """One list taking a turn from each list in order, so every kind of search gets an early go."""
+    out, lists = [], [list(x) for x in lists]
+    while any(lists):
+        for x in lists:
+            if x:
+                out.append(x.pop(0))
+    return out
+
+
 class SpeakerSearch:
     """Searches events in rounds until the caller has enough people. Each round tries a new event type
     or a new city, and is told which events it already covered, so every round finds different people."""
@@ -431,7 +536,38 @@ class SpeakerSearch:
         # every topic x event type x place, event types first so the broad searches run before the narrow ones
         places = [p for c in self.countries for p in PLACES.get(c, [""])]
         places = list(dict.fromkeys(places)) or [""]
-        self.jobs = [(t, a, pl) for pl in places for a in ANGLES for t in self.topics]
+        self.jobs = [("event", t, a, pl) for pl in places for a in ANGLES for t in self.topics]
+        self.jobs = self._presence_jobs(log) + self.jobs if os.environ.get("PRESENCE", "1") == "1" else self.jobs
+
+    def _presence_jobs(self, log):
+        """Searches aimed at where these people actually show up, best first: the named events they speak at, guest
+        spots by people at target companies, bylines in their trade publications, and what they post on LinkedIn."""
+        icp, year = self.icp, dt.date.today().year
+        smap = source_map(icp, log) if os.environ.get("SOURCE_MAP", "1") == "1" else (icp.get("source_map") or {})
+        topics = (icp.get("podcast_topics") or [])[:8]
+        named = [("event", ev, "", "", f'"{ev}" speakers {year}') for ev in smap.get("events") or []]
+        named += [("event", ev, "", "", f'"{ev}" {year} agenda speakers') for ev in (smap.get("events") or [])[:10]]
+        targets = [re.sub(r"\s*\([^)]*\)\s*$", "", t).strip() for t in icp.get("target_companies") or []]
+        guests = [("guest", f'"{t}" podcast', f'"{t}" podcast OR interview OR webinar') for t in targets if len(t) > 3]
+        pubs = []
+        for pb in smap.get("publications") or []:
+            for t in topics[:2]:
+                q = f'site:{pb["domain"]} "{t}"' if pb["domain"] else f'"{pb["name"]}" "{t}" contributed article'
+                pubs.append(("article", pb["name"], q))
+        li = []
+        for h in smap.get("hashtags") or []:
+            li.append(("linkedin", "#" + h, f'site:linkedin.com/posts "#{h}"'))
+        for t in topics:
+            li.append(("linkedin", t, f'site:linkedin.com/posts "{t}"'))
+            li.append(("linkedin", t, f'site:linkedin.com/pulse "{t}"'))
+            li.append(("linkedin", t, f'site:linkedin.com/posts "{t}" podcast OR panel OR keynote OR webinar'))
+        for ph in smap.get("phrases") or []:
+            li.append(("linkedin", ph, f'site:linkedin.com/posts "{ph}"'))
+        topic_guests = [("guest", t, f'"{t}" podcast guest {year}') for t in topics]
+        presence = [("presence",) + j for j in _mix(guests, pubs, li, topic_guests)]
+        if smap or presence:
+            log(f"Planned {len(named)} named event searches and {len(presence)} searches for guest spots, articles and LinkedIn posts")
+        return _mix([("named",) + j[1:] for j in named], presence)
 
     def next_round(self, size=8):
         """One round of searches. Returns new or updated speaker leads, or None once the search has to stop."""
@@ -453,11 +589,26 @@ class SpeakerSearch:
         where_default = ", ".join(sources.COUNTRY_NAMES.get(c, c) for c in self.countries)
 
         pages_read = [0]
+        extra_cost = [0.0]
         if not hasattr(self, "seen_urls"):
             self.seen_urls = set()
 
         def one(job):
-            t, a, pl = job
+            if job[0] == "presence":
+                _, kind, label, q = job
+                rows, cost = sources.find_presence(kind, q, self.icp.get("summary", ""), 3, self.seen_urls)
+                extra_cost[0] += cost
+                return label, ([dict(r, kind=kind) for r in rows] if rows is not None else [])
+            if job[0] == "named":
+                _, ev, _a, _pl, q = job
+                if not cheap:
+                    return ev, []
+                rows, n = sources.cheap_find_speakers(ev, self.countries, "", "", self.icp.get("summary", ""), 4,
+                                                      self.seen_urls, query=q)
+                pages_read[0] += n
+                extra_cost[0] += CHEAP_PER_SEARCH
+                return ev, [dict(r, event=r.get("event") or ev) for r in rows]
+            _, t, a, pl = job
             if cheap:
                 rows, n = sources.cheap_find_speakers(t, self.countries, a, pl, self.icp.get("summary", ""), 4, self.seen_urls)
                 pages_read[0] += n
@@ -480,7 +631,8 @@ class SpeakerSearch:
                     self.stopped = "ANTHROPIC_API_KEY is not set in Render"
                     return None
                 raw += [{**r, "topic": t} for r in got]
-        cost = (CHEAP_PER_SEARCH * len(batch) + CHEAP_PER_PAGE * pages_read[0]) if cheap else COST_PER_SEARCH * len(batch)
+        n_ev = sum(1 for j in batch if j[0] == "event")
+        cost = ((CHEAP_PER_SEARCH * n_ev + CHEAP_PER_PAGE * pages_read[0]) if cheap else COST_PER_SEARCH * n_ev) + extra_cost[0]
         self.spent += cost
         if self.wallet:
             self.wallet.add(cost)
@@ -489,17 +641,18 @@ class SpeakerSearch:
         new = [l for l in leads if l["key"] not in self.seen_people]
         self.seen_people.update(l["key"] for l in leads)
         self.dry = self.dry + 1 if len(new) < 3 else 0
-        types = sorted({a for _, a, _ in batch})
+        types = sorted({{"presence": "guest spots, articles and LinkedIn", "named": "named events"}.get(j[0]) or j[2] for j in batch})
         self.log(f"Event search round {self.round} ({', '.join(types)[:90]}): {len(new)} new speakers, "
                  f"about ${self.spent:.2f} spent so far")
-        if self.dry >= 3:
-            self.stopped = "3 rounds in a row found almost no one new, so these topics have run dry"
+        dry_max = int(os.environ.get("DRY_ROUNDS", "6"))
+        if self.dry >= dry_max:
+            self.stopped = f"{dry_max} rounds in a row found almost no one new, so these searches have run dry"
         return leads
 
     def _check(self, raw):
         """Keep a name only if it is on the event page given for it."""
         pages = {}
-        for url in {r["url"] for r in raw}:
+        for url in {r["url"] for r in raw if not r.get("proof")}:
             try:
                 pages[url] = norm(sources.page_text(url))
             except sources.SourceError:
@@ -509,7 +662,7 @@ class SpeakerSearch:
             key = norm(r["name"])
             if not key or key in self.hosts or len(key.split()) < 2:
                 continue
-            text = pages.get(r["url"])
+            text = norm(r["proof"]) if r.get("proof") else pages.get(r["url"])
             if text is not None and key not in text:
                 dropped += 1
                 continue
@@ -518,10 +671,17 @@ class SpeakerSearch:
                 p["titles"].append(r["title"])
             if r["company"]:
                 p["companies"].append(r["company"])
-            if r["website"]:
+            if r.get("website"):
                 p["sites"].append(r["website"])
-            p["events"].setdefault(norm(r["event"]) or r["url"], {"event": r["event"] or _event_from_url(r["url"]), "url": r["url"],
-                                                                  "date": r["date"], "checked": text is not None})
+            kind = r.get("kind") or "event"
+            if kind == "event":
+                p["events"].setdefault(norm(r.get("event") or "") or r["url"], {
+                    "event": r.get("event") or _event_from_url(r["url"]), "url": r["url"], "date": r.get("date", ""),
+                    "checked": text is not None, "kind": "event"})
+            else:
+                label = {"guest": "Guest spot", "linkedin": "LinkedIn", "article": "Article"}[kind] + ": " + (r.get("label") or r["url"])[:100]
+                p["events"].setdefault(r["url"], {"event": label, "url": r["url"], "date": r.get("date", ""),
+                                                  "checked": True, "kind": kind})
         if dropped:
             self.log(f"{dropped} speaker {'name was' if dropped == 1 else 'names were'} not on the event page and left out")
         excludes = self.icp.get("exclude") or []
@@ -532,12 +692,16 @@ class SpeakerSearch:
             if _hits(" ".join([title, company]), excludes):
                 continue
             evs = sorted(p["events"].values(), key=lambda e: e["date"] or "", reverse=True)
+            n_ev = sum(1 for e in evs if e["kind"] == "event")
+            n_guest = sum(1 for e in evs if e["kind"] == "guest")
+            n_post = sum(1 for e in evs if e["kind"] in ("linkedin", "article"))
             leads.append({
-                "lane": "podcast", "key": "p:" + key, "shows": 0, "source": "events", "name": p["name"],
+                "lane": "podcast", "key": "p:" + key, "shows": n_guest,
+                "source": "events" if n_ev and not (n_guest or n_post) else "presence", "name": p["name"],
                 "title": title, "company": company, "domain": norm_domain(p["sites"][0]) if p["sites"] else "",
-                "events": len(evs), "last_seen": evs[0]["date"] or "",
+                "events": n_ev, "posts": n_post, "last_seen": evs[0]["date"] or "",
                 "evidence": [{"label": e["event"] + ("" if e["checked"] else " (page not checked)"), "url": e["url"],
-                              "date": e["date"], "kind": "event"} for e in evs[:8]],
+                              "date": e["date"], "kind": e["kind"]} for e in evs[:8]],
                 "checks": {"title": "matches" if _hits(title, self.icp.get("titles") or []) else "not found"},
             })
         return leads
@@ -568,7 +732,9 @@ def merge_people(guests, speakers):
         added = [e for e in s["evidence"] if (e.get("url"), e.get("label")) not in have]
         if not added:
             continue
-        g["events"] = g.get("events", 0) + len(added)
+        g["events"] = g.get("events", 0) + sum(1 for e in added if e.get("kind", "event") == "event")
+        g["shows"] = g.get("shows", 0) + sum(1 for e in added if e.get("kind") == "guest")
+        g["posts"] = g.get("posts", 0) + sum(1 for e in added if e.get("kind") in ("linkedin", "article"))
         g["evidence"] = (g.get("evidence") or []) + added
         for k in ("score", "band", "score_reasons"):
             g.pop(k, None)  # more reasons to reach out, so score again
@@ -576,7 +742,7 @@ def merge_people(guests, speakers):
         for k in ("title", "company", "domain"):
             if not g.get(k) and s.get(k):
                 g[k] = s[k]
-    guests.sort(key=lambda x: (x.get("shows", 0) + x.get("events", 0), x.get("last_seen") or ""), reverse=True)
+    guests.sort(key=lambda x: (x.get("shows", 0) + x.get("events", 0) + x.get("posts", 0), x.get("last_seen") or ""), reverse=True)
     return guests
 
 

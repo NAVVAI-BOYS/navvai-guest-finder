@@ -184,6 +184,217 @@ def youtube_episodes(term, days=180, limit=50):
     return out
 
 
+def podcastindex_byperson(q, limit=40):
+    """Free Podcast Index episode search by a person or company name: episodes that name them, across every show.
+    Needs PODCASTINDEX_KEY and PODCASTINDEX_SECRET. None if not set."""
+    key, secret = os.environ.get("PODCASTINDEX_KEY"), os.environ.get("PODCASTINDEX_SECRET")
+    if not (key and secret):
+        return None
+    now = str(int(time.time()))
+    auth = hashlib.sha1((key + secret + now).encode()).hexdigest()
+    qs = urllib.parse.urlencode({"q": q, "max": limit, "fulltext": ""})
+    data = fetch_json(f"https://api.podcastindex.org/api/1.0/search/byperson?{qs}",
+                      headers={"X-Auth-Key": key, "X-Auth-Date": now, "Authorization": auth})
+    out = []
+    for it in data.get("items", []):
+        title = clean_html(it.get("title", ""))
+        if not title:
+            continue
+        desc = it.get("description") or ""
+        ts = it.get("datePublished") or 0
+        date = time.strftime("%Y-%m-%d", time.gmtime(int(ts))) if ts else ""
+        guests = [{"name": p.get("name", "").strip(), "href": p.get("href", "")}
+                  for p in (it.get("persons") or []) if (p.get("role") or "").lower() == "guest" and p.get("name")]
+        out.append({"title": title, "desc": clean_html(desc)[:700], "date": date,
+                    "link": it.get("link") or it.get("enclosureUrl", ""),
+                    "links": re.findall(r"https?://[^\s\"'<>)]+", desc)[:25], "tagged_guests": guests,
+                    "show": {"id": "pi" + str(it.get("feedItunesId") or it.get("feedId") or ""),
+                             "name": it.get("feedTitle", ""), "feed": it.get("feedUrl", ""),
+                             "url": it.get("feedUrl", ""), "genre": ""}})
+    return out
+
+
+def _claude_json(prompt, max_tokens=3000, timeout=90):
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        return None
+    model = os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5")
+    data = fetch_json("https://api.anthropic.com/v1/messages",
+                      data={"model": model, "max_tokens": max_tokens, "messages": [{"role": "user", "content": prompt}]},
+                      headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=timeout)
+    out = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+    m = re.search(r"\[.*\]", out, re.S)
+    try:
+        return json.loads(m.group(0)) if m else []
+    except ValueError:
+        return []
+
+
+def claude_expand_terms(icp_summary, topics, n=25):
+    """More podcast search terms from the ICP, so the search reaches niche shows the starting topics miss. About $0.002."""
+    prompt = (f"A podcast guest search is looking for people who fit this profile: {icp_summary[:900]}\n"
+              f"It already searches these terms: {', '.join(topics)}.\n"
+              f"Give {n} more short search terms (1 to 4 words each) that would find podcasts and episodes these people "
+              "appear on: niche industry phrases, job communities, technologies, trade terms. No term from the list above. "
+              "Return only a JSON array of strings.")
+    got = _claude_json(prompt, 800, 60)
+    if got is None:
+        return None
+    seen = {t.lower().strip() for t in topics}
+    out = []
+    for t in got:
+        t = str(t).strip()
+        if t and t.lower() not in seen and len(t) < 60:
+            seen.add(t.lower())
+            out.append(t)
+    return out[:n]
+
+
+def claude_source_map(icp_summary, topics, titles, countries):
+    """Works out where the client's ideal guests actually show up: the named podcasts they go on, the events they speak at,
+    the trade publications they write for, and the LinkedIn hashtags they post in. One stronger AI read,
+    kept on the client for a month. Returns a dict, or None without a key."""
+    where = ", ".join(COUNTRY_NAMES.get(c, c) for c in countries) or "anywhere"
+    prompt = (
+        "You are planning where to find podcast guests. The ideal guest fits this profile:\n"
+        f"{icp_summary[:1500]}\nTitles: {', '.join(titles[:20])}\nTopics: {', '.join(topics[:20])}\nCountry: {where}\n\n"
+        "Think about where these exact people show up in real life, not the big general places. Name real, specific ones "
+        "that exist: niche industry podcasts they are guests on, the conferences, trade shows, association meetings, "
+        "regional chapter events and user conferences they speak at, the trade magazines and industry sites they write "
+        "bylined articles for, and the LinkedIn hashtags they post under. Prefer niche and regional over famous. "
+        'Return only JSON: {"podcasts": [up to 25 show names], "events": [up to 30 event names], '
+        '"publications": [up to 20 {"name", "domain"}], "hashtags": [up to 15, without #], '
+        '"phrases": [up to 15 short phrases these people use in posts]}')
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        return None
+    for model in (os.environ.get("ANTHROPIC_PLAN_MODEL", "claude-sonnet-5-5"), os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5")):
+        try:
+            data = fetch_json("https://api.anthropic.com/v1/messages",
+                              data={"model": model, "max_tokens": 3000, "messages": [{"role": "user", "content": prompt}]},
+                              headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=120)
+        except SourceError:
+            continue
+        out = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+        m = re.search(r"\{.*\}", out, re.S)
+        try:
+            d = json.loads(m.group(0)) if m else {}
+        except ValueError:
+            d = {}
+        if not d:
+            continue
+
+        def clean(xs, n):
+            return [str(x).strip() for x in (xs or []) if isinstance(x, (str, int)) and str(x).strip()][:n]
+        pubs = []
+        for p in (d.get("publications") or [])[:20]:
+            if isinstance(p, dict) and p.get("name"):
+                dom = re.sub(r"^https?://(www\.)?", "", str(p.get("domain") or "")).strip("/ ").lower()
+                pubs.append({"name": str(p["name"]).strip(), "domain": dom if "." in dom else ""})
+            elif isinstance(p, str) and p.strip():
+                pubs.append({"name": p.strip(), "domain": ""})
+        return {"podcasts": clean(d.get("podcasts"), 25), "events": clean(d.get("events"), 30), "publications": pubs,
+                "hashtags": [h.lstrip("#") for h in clean(d.get("hashtags"), 15)], "phrases": clean(d.get("phrases"), 15),
+                "made": time.strftime("%Y-%m-%d"), "model": model}
+    return None
+
+
+PRESENCE_ASK = {
+    "guest": "the person who appeared as a guest (on a podcast, show or interview)",
+    "linkedin": "the person who wrote the LinkedIn post or article",
+    "article": "the author of the article, column or blog post",
+}
+
+
+def claude_people_from_snippets(results, kind, icp_summary=""):
+    """One cheap AI read of a page of Google results: for each, the named person behind it. No pages fetched.
+    Returns rows with the result's title and snippet kept as proof that the name is really there."""
+    if not results:
+        return []
+    fit = f"Only people who could fit this: {icp_summary.strip()[:300]}. " if icp_summary else ""
+    lines = "\n".join(f"[{i}] {r['title']} | {r['link']} | {r['snippet']}" for i, r in enumerate(results))
+    prompt = (f"These are Google results. For each one, name {PRESENCE_ASK[kind]}, if a named individual is clearly given. {fit}"
+              "Only founders, owners, executives or senior leaders at companies; leave out journalists, recruiters, coaches, "
+              "students, investors, consultants, hosts and staff writers. title is their job title only (not a headline with "
+              "words like speaker or author), company only if stated. Only names that appear in the result. "
+              'Return only a JSON array of {"i","name","title","company"}. [] if none.\n\n' + lines)
+    got = _claude_json(prompt)
+    if got is None:
+        return None
+    rows = []
+    for g in got:
+        if not isinstance(g, dict):
+            continue
+        try:
+            r = results[int(g.get("i"))]
+        except (TypeError, ValueError, IndexError):
+            continue
+        name = str(g.get("name", "")).strip()
+        if not name:
+            continue
+        rows.append({"name": name, "title": str(g.get("title", "")).strip(), "company": str(g.get("company", "")).strip(),
+                     "url": r["link"], "label": r["title"][:110], "proof": r["title"] + " " + r["snippet"], "date": ""})
+    return rows
+
+
+def claude_author_from_page(text, url, icp_summary=""):
+    """The author of an article page, if they fit the ICP. Short AI read."""
+    fit = f"Only if they could fit this: {icp_summary.strip()[:300]}. " if icp_summary else ""
+    prompt = (f"This is the text of an article page ({url}). Who wrote it? {fit}Only a named founder, owner, executive or senior "
+              "leader at a company; not a journalist, staff writer, editor or consultant. title is their job title only. "
+              'Return only a JSON array with at most one {"name","title","company","date"} (date YYYY-MM-DD or ""). [] if none.\n\nPAGE\n'
+              + text[:7000])
+    got = _claude_json(prompt, 400, 60)
+    if not got:
+        return got
+    g = got[0] if isinstance(got[0], dict) else {}
+    name = str(g.get("name", "")).strip()
+    if not name:
+        return []
+    return [{"name": name, "title": str(g.get("title", "")).strip(), "company": str(g.get("company", "")).strip(),
+             "url": url, "date": str(g.get("date", "")).strip()[:10], "proof": ""}]
+
+
+PRESENCE_SKIP = ("facebook.com", "twitter.com", "x.com", "instagram.com", "wikipedia.org", "reddit.com", "indeed.com",
+                 "glassdoor.com", "zoominfo.com", "crunchbase.com", "rocketreach.co")
+
+
+def find_presence(kind, query, icp_summary="", pages=3, skip_urls=None):
+    """People who build a presence: guests found through Google, LinkedIn posters and article authors.
+    Returns (rows, cost in dollars) or (None, 0) without the keys."""
+    hits = serper_search(query)
+    if hits is None:
+        return None, 0
+    skip = skip_urls if skip_urls is not None else set()
+    hits = [h for h in hits if h["link"] not in skip and not any(j in h["link"] for j in PRESENCE_SKIP)]
+    skip.update(h["link"] for h in hits)
+    cost = 0.001
+    if kind in ("guest", "linkedin"):
+        rows = claude_people_from_snippets(hits, kind, icp_summary)
+        return (rows if rows is not None else None), cost + 0.003
+    picks = [h for h in hits if "linkedin.com" not in h["link"] and "youtube.com" not in h["link"]][:pages]
+
+    def one(h):
+        try:
+            txt = page_text(h["link"])
+        except SourceError:
+            return []
+        if len(txt) < 600:
+            return []
+        got = claude_author_from_page(txt, h["link"], icp_summary) or []
+        for r in got:
+            r["label"] = h["title"][:110]
+            r["proof"] = txt
+        return got
+
+    from concurrent.futures import ThreadPoolExecutor
+    rows = []
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for got in pool.map(one, picks):
+            rows += got
+    return rows, cost + 0.004 * len(picks)
+
+
 # ---------------------------------------------------------------- jobs
 
 COUNTRY_NAMES = {"us": "United States", "gb": "United Kingdom", "ca": "Canada", "au": "Australia",
@@ -668,12 +879,13 @@ def claude_names_from_page(text, url, icp_summary=""):
             for r in rows if isinstance(r, dict) and str(r.get("name", "")).strip()]
 
 
-def cheap_find_speakers(topic, countries, angle, place="", icp_summary="", pages=4, skip_urls=None):
+def cheap_find_speakers(topic, countries, angle, place="", icp_summary="", pages=4, skip_urls=None, query=None):
     """Event speakers found the cheap way: one Google search, then the top event pages read for names.
     Returns (rows, pages_read). Pages already read in this run are skipped."""
     year = time.strftime("%Y")
     where = place or ", ".join(COUNTRY_NAMES.get(c, c) for c in countries)
     q = f'"{topic}" {SHORT_ANGLE.get(angle, "speakers")} {where} {year}'
+    q = query or q
     hits = serper_search(q) or []
     skip = skip_urls if skip_urls is not None else set()
     junk = ("linkedin.com", "youtube.com", "facebook.com", "twitter.com", "x.com", "instagram.com", "wikipedia.org", "reddit.com")

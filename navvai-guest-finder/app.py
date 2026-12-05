@@ -582,6 +582,59 @@ def sitepro_icp_v2():
     save()
 
 
+PH_ICP_V2 = {
+    "summary": "Protected Harbor's three lanes, from their ICP brief of June 2026. SaaS: growing software companies with a business critical application, about 25 to 500 staff. Healthcare: healthcare SaaS, medical practices, urgent care groups, radiology and healthcare services, about 50 to 1,000 staff. Logistics: logistics providers, warehouse operators, fulfilment, freight brokerage and supply chain, about 50 to 1,500 staff. Tech leaders who own uptime, security and infrastructure, no CEOs. Pain: downtime, ransomware, rising cloud costs, thin DevOps or IT cover. Not MSPs or hosting providers, who compete with Protected Harbor. Show: The Infrastructure Edge.",
+    "countries": ["us"],
+    "industries": [
+        "saas", "software", "b2b software", "cloud", "platform", "devops",
+        "healthcare", "healthtech", "health tech", "healthcare it", "medical", "medical practice", "urgent care",
+        "radiology", "imaging", "telehealth", "ehr", "revenue cycle", "medical billing", "healthcare services",
+        "physician group", "dental", "behavioral health", "clinic",
+        "logistics", "warehouse", "warehousing", "fulfillment", "fulfilment", "3pl", "freight", "freight brokerage",
+        "trucking", "supply chain", "distribution", "transportation"],
+    "titles": [
+        "cto", "chief technology officer", "cio", "chief information officer", "ciso",
+        "chief information security officer", "vp engineering", "vp of engineering", "head of engineering",
+        "director of devops", "head of devops", "devops manager", "director of engineering", "it director",
+        "director of it", "head of it", "vp of it", "vp it", "infrastructure director", "director of infrastructure",
+        "head of infrastructure", "founder", "co founder"],
+    "podcast_topics": [
+        "saas cto", "devops leadership", "site reliability engineering", "cloud cost optimization",
+        "healthcare it leadership", "healthcare cio", "healthcare cybersecurity", "hipaa compliance",
+        "ransomware healthcare", "telehealth technology", "radiology it", "logistics technology",
+        "supply chain technology", "warehouse technology", "business continuity disaster recovery", "zero trust security"],
+    "event_topics": [
+        "healthcare IT and CIO events (HIMSS, CHIME, state HIMSS chapters, MGMA)",
+        "healthcare cybersecurity and HIPAA compliance",
+        "SaaS engineering, DevOps and cloud infrastructure (DevOpsDays, SREcon, KubeCon, AWS Summits)",
+        "cloud cost and FinOps",
+        "logistics and supply chain technology (Manifest, MODEX, ProMat, CSCMP)",
+        "disaster recovery, business continuity and zero trust security"],
+    "hiring_roles": [
+        "devops engineer", "site reliability engineer", "cloud engineer", "infrastructure engineer",
+        "systems administrator", "network engineer", "it manager", "it director", "head of it",
+        "security engineer", "information security manager", "hipaa compliance", "database administrator"],
+    "exclude": [
+        "managed service provider", "msp", "managed it services", "it support services", "hosting provider",
+        "data center provider", "colocation", "staffing", "recruitment", "agency",
+        "amazon web services", "microsoft", "google cloud", "oracle"],
+    "min_employees": 25, "max_employees": 1500,
+}
+
+
+def ph_icp_v2():
+    """Protected Harbor's SaaS, healthcare and logistics ICP, from their brief of June 2026.
+    Keeps their host names and anything set for invites; replaces the finding and scoring settings."""
+    data = load()
+    if data.get("ph_icp_v2") == 1:
+        return
+    for c in data["clients"].values():
+        if c["name"].strip().lower() == "protected harbor":
+            c["icp"].update(copy.deepcopy(PH_ICP_V2))
+    data["ph_icp_v2"] = 1
+    save()
+
+
 def navvai_exclude_consultancies():
     """Small consultancies and fractional services are not Navvai's buyers: rule them out when scoring."""
     data = load()
@@ -675,6 +728,7 @@ def seed():
         lower_search_cap()
         navvai_exclude_consultancies()
         sitepro_icp_v2()
+        ph_icp_v2()
         return
     for s in SEEDS:
         cid = new_id()
@@ -682,6 +736,8 @@ def seed():
         icp.update(s["icp"])
         if s["name"].lower() == "sitepro":
             icp.update(SITEPRO_ICP_V2)
+        if s["name"].lower() == "protected harbor":
+            icp.update(copy.deepcopy(PH_ICP_V2))
         icp.update(INVITE_DEFAULTS.get(s["name"].lower(), {}))
         icp["invite_template"] = icp.get("invite_template") or DEFAULT_TEMPLATE
         icp["invite_template_hiring"] = icp.get("invite_template_hiring") or DEFAULT_HIRING_TEMPLATE
@@ -692,6 +748,7 @@ def seed():
         data["contacted"][cid] = []
         data["runs"][cid] = []
     data["loose_v"] = 1
+    data["sitepro_icp_v2"] = data["ph_icp_v2"] = 1
     save()
 
 
@@ -1165,6 +1222,17 @@ def save_progress(cid, people, floor, want, run_id, is_new):
     save()
 
 
+def keep_source_map(cid, icp):
+    """Keep a newly made map of where the client's people show up, so the next month of runs reuse it."""
+    if not icp.pop("_source_map_new", None) or not icp.get("source_map"):
+        return
+    data = load()
+    c = data["clients"].get(cid)
+    if c:
+        c["icp"]["source_map"] = icp["source_map"]
+        save()
+
+
 def find_until_target(cid, icp, people, log, run_id=None):
     """Score the podcast guests, then keep searching events round after round until enough new people
     score at or above the floor. Stops early only for a real reason, and says which."""
@@ -1256,6 +1324,7 @@ def do_run(cid, which, amount=None):
                 have = {p["key"] for p in people}
                 people += [r for r in pool_p if r["key"] not in have]
             results += find_until_target(cid, icp, people, log, run_id)
+            keep_source_map(cid, icp)
             RUNS[cid]["t_podcast"] = time.time()
         if "hiring" in which and not RUNS.get(cid, {}).get("stop"):
             pool_h = pooled["hiring"]
