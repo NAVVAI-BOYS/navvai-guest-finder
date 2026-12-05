@@ -140,8 +140,9 @@ def run_podcast(icp, log, host_names=None):
                     named += 1
                 shows[sh["id"]] = sh
                 break
-    if named:
-        log(f"Found {named} of the {len(smap.get('podcasts') or [])} named podcasts these people go on")
+    if smap.get("podcasts"):
+        n_named = sum(1 for x in shows.values() if x.get("named"))
+        log(f"Found {n_named} of the {len(smap['podcasts'])} named podcasts these people go on on Apple Podcasts")
     for term in topics + extra:
         for c in countries:
             try:

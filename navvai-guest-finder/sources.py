@@ -230,6 +230,26 @@ def _claude_json(prompt, max_tokens=3000, timeout=90):
         return []
 
 
+def _claude_list_or_raise(prompt, max_tokens, timeout, what):
+    """Like _claude_json, but says why when the AI gives back nothing usable, so the run log can show it."""
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        return None
+    model = os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5")
+    data = fetch_json("https://api.anthropic.com/v1/messages",
+                      data={"model": model, "max_tokens": max_tokens, "messages": [{"role": "user", "content": prompt}]},
+                      headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=timeout)
+    out = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+    m = re.search(r"\[.*\]", out, re.S)
+    try:
+        got = json.loads(m.group(0)) if m else None
+    except ValueError:
+        got = None
+    if not isinstance(got, list) or not got:
+        raise SourceError(f"the AI gave no {what} (stop: {data.get('stop_reason')}, reply: {out[:120]!r})")
+    return got
+
+
 def claude_expand_terms(icp_summary, topics, n=25):
     """More podcast search terms from the ICP, so the search reaches niche shows the starting topics miss. About $0.002."""
     prompt = (f"A podcast guest search is looking for people who fit this profile: {icp_summary[:900]}\n"
@@ -237,7 +257,7 @@ def claude_expand_terms(icp_summary, topics, n=25):
               f"Give {n} more short search terms (1 to 4 words each) that would find podcasts and episodes these people "
               "appear on: niche industry phrases, job communities, technologies, trade terms. No term from the list above. "
               "Return only a JSON array of strings.")
-    got = _claude_json(prompt, 800, 60)
+    got = _claude_list_or_raise(prompt, 1500, 90, "search terms")
     if got is None:
         return None
     seen = {t.lower().strip() for t in topics}
@@ -268,12 +288,15 @@ def claude_source_map(icp_summary, topics, titles, countries):
     key = os.environ.get("ANTHROPIC_API_KEY")
     if not key:
         return None
-    for model in (os.environ.get("ANTHROPIC_PLAN_MODEL", "claude-sonnet-5-5"), os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5")):
+    why = []
+    for model in dict.fromkeys((os.environ.get("ANTHROPIC_PLAN_MODEL", "claude-sonnet-5-5"),
+                                os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5"))):
         try:
             data = fetch_json("https://api.anthropic.com/v1/messages",
-                              data={"model": model, "max_tokens": 3000, "messages": [{"role": "user", "content": prompt}]},
-                              headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=120)
-        except SourceError:
+                              data={"model": model, "max_tokens": 4000, "messages": [{"role": "user", "content": prompt}]},
+                              headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=180)
+        except SourceError as e:
+            why.append(f"{model}: {str(e)[:100]}")
             continue
         out = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
         m = re.search(r"\{.*\}", out, re.S)
@@ -282,6 +305,7 @@ def claude_source_map(icp_summary, topics, titles, countries):
         except ValueError:
             d = {}
         if not d:
+            why.append(f"{model}: no usable reply (stop: {data.get('stop_reason')})")
             continue
 
         def clean(xs, n):
@@ -296,7 +320,7 @@ def claude_source_map(icp_summary, topics, titles, countries):
         return {"podcasts": clean(d.get("podcasts"), 25), "events": clean(d.get("events"), 30), "publications": pubs,
                 "hashtags": [h.lstrip("#") for h in clean(d.get("hashtags"), 15)], "phrases": clean(d.get("phrases"), 15),
                 "made": time.strftime("%Y-%m-%d"), "model": model}
-    return None
+    raise SourceError("; ".join(why) or "no reply")
 
 
 PRESENCE_ASK = {
