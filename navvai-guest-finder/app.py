@@ -42,7 +42,7 @@ BLANK_ICP = {
     "min_shows": 1, "lookback_days": 365, "max_shows": 300, "min_employees": 0, "max_employees": 0,
     "max_jobs_per_search": 100, "max_usd": 2, "host_names": [], "auto_daily": False, "weekly_goal_podcast": 500, "weekly_goal_hiring": 500, "max_search_usd": 8, "watch_companies": [],
     "target_podcast": 100, "target_hiring": 100, "min_score": 7, "event_topics": [], "target_companies": [],
-    "event_months": 6,
+    "event_months": 6, "needs_approval": False,
     "invite_show": "", "invite_sender": "", "invite_guests": "", "invite_ask": "Open to a quick call next week?",
     "custom_emails": False, "research_people": True, "invite_subject": "A podcast invite + {topic}", "invite_template": "",
     "invite_subject_hiring": "A podcast invite + {topic}", "invite_template_hiring": "",
@@ -635,6 +635,18 @@ def ph_icp_v2():
     save()
 
 
+def sitepro_approval_on():
+    """SitePro wants to see and approve every person before anyone is contacted."""
+    data = load()
+    if data.get("sitepro_approval_v1") == 1:
+        return
+    for c in data["clients"].values():
+        if c["name"].strip().lower() == "sitepro":
+            c["icp"]["needs_approval"] = True
+    data["sitepro_approval_v1"] = 1
+    save()
+
+
 def navvai_exclude_consultancies():
     """Small consultancies and fractional services are not Navvai's buyers: rule them out when scoring."""
     data = load()
@@ -729,6 +741,7 @@ def seed():
         navvai_exclude_consultancies()
         sitepro_icp_v2()
         ph_icp_v2()
+        sitepro_approval_on()
         return
     for s in SEEDS:
         cid = new_id()
@@ -738,6 +751,8 @@ def seed():
             icp.update(SITEPRO_ICP_V2)
         if s["name"].lower() == "protected harbor":
             icp.update(copy.deepcopy(PH_ICP_V2))
+        if s["name"].lower() == "sitepro":
+            icp["needs_approval"] = True
         icp.update(INVITE_DEFAULTS.get(s["name"].lower(), {}))
         icp["invite_template"] = icp.get("invite_template") or DEFAULT_TEMPLATE
         icp["invite_template_hiring"] = icp.get("invite_template_hiring") or DEFAULT_HIRING_TEMPLATE
@@ -748,7 +763,7 @@ def seed():
         data["contacted"][cid] = []
         data["runs"][cid] = []
     data["loose_v"] = 1
-    data["sitepro_icp_v2"] = data["ph_icp_v2"] = 1
+    data["sitepro_icp_v2"] = data["ph_icp_v2"] = data["sitepro_approval_v1"] = 1
     save()
 
 
@@ -1111,6 +1126,8 @@ def update_client(cid):
         c["icp"]["auto_daily"] = bool(icp["auto_daily"])
     if "custom_emails" in icp:
         c["icp"]["custom_emails"] = bool(icp["custom_emails"])
+    if "needs_approval" in icp:
+        c["icp"]["needs_approval"] = bool(icp["needs_approval"])
     if "research_people" in icp:
         c["icp"]["research_people"] = bool(icp["research_people"])
     for f in ("invite_show", "invite_sender", "invite_guests", "invite_ask", "invite_subject", "invite_subject_hiring"):
@@ -1706,7 +1723,7 @@ def set_status(cid):
     client_or_404(cid)
     body = request.get_json(silent=True) or {}
     status = body.get("status")
-    if status not in ("new", "skipped", "exported", "contacted", "ready", "no_email"):
+    if status not in ("new", "skipped", "exported", "contacted", "ready", "no_email", "awaiting", "approved"):
         return jsonify(error="Unknown status"), 400
     leads = load()["leads"].get(cid, {})
     n = 0
@@ -1767,6 +1784,229 @@ def export(cid):
                                          "hiring_for", "proof", "lead_key"])
     safe = re.sub(r"[^A-Za-z0-9]+", "_", c["name"]).strip("_")
     return csv_response(rows, header, f"{safe}_{'Podcast_Guests' if lane == 'podcast' else 'Hiring'}_{time.strftime('%Y-%m-%d')}.csv")
+
+
+# ------------------------------------------------------------------ client approval sheet: the client sees and approves every person
+
+APPROVE_YES = {"yes", "y", "approve", "approved", "ok", "go", "true", "1", "x"}
+APPROVE_NO = {"no", "n", "reject", "rejected", "decline", "declined", "skip", "false", "0"}
+
+
+def _show_of(label):
+    return (label or "").split(":", 1)[0].strip()
+
+
+def why_line(l, icp, client_name=""):
+    """One plain sentence a client can read: why this person or company is on the list."""
+    bits = []
+    ev = l.get("evidence") or []
+    if l["lane"] in PERSON_LANES:
+        if l.get("title") and l.get("company"):
+            bits.append(f"{l['title']} at {l['company']}")
+        elif l.get("company"):
+            bits.append(f"Works at {l['company']}")
+        shows = list(dict.fromkeys(_show_of(e["label"]) for e in ev
+                                   if e.get("kind") in (None, "", "guest") and _show_of(e.get("label"))
+                                   and not e.get("label", "").startswith(("Guest spot", "LinkedIn", "Article"))))
+        events = list(dict.fromkeys(e["label"].replace(" (page not checked)", "") for e in ev if e.get("kind") == "event"))
+        spots = [e for e in ev if (e.get("label") or "").startswith("Guest spot")]
+        posts = [e for e in ev if e.get("kind") in ("linkedin", "article")]
+        if shows:
+            more = len(shows) - 2
+            bits.append("Guest on " + " and ".join(shows[:2]) + (f" plus {more} more {'show' if more == 1 else 'shows'}" if more > 0 else ""))
+        elif spots:
+            bits.append("Has done podcast or interview guest spots")
+        if events:
+            more = len(events) - 2
+            bits.append("Speaking at " + " and ".join(events[:2]) + (f" plus {more} more" if more > 0 else ""))
+        if posts:
+            kinds = {e.get("kind") for e in posts}
+            bits.append("Writes " + ("articles and posts" if len(kinds) == 2 else "articles" if "article" in kinds else "LinkedIn posts")
+                        + " about the field")
+    else:
+        if l.get("hiring_for"):
+            bits.append(f"Hiring for {l['hiring_for']}, a sign the area is growing")
+        if l.get("open_roles"):
+            bits.append(f"{l['open_roles']} open {'role' if l['open_roles'] == 1 else 'roles'} right now")
+    t = enrich.target_match(l, icp)
+    if t:
+        bits.append(f"On {client_name + chr(39) + 's' if client_name else 'the'} target company list")
+    return ". ".join(b.strip().rstrip(".") for b in bits if b) + ("." if bits else "")
+
+
+def approval_rows(cid, lane, keys):
+    c = client_or_404(cid)
+    icp = c["icp"]
+    leads = load()["leads"].get(cid, {})
+    floor = float(icp.get("min_score") or 7)
+    if keys:
+        picked = [leads[k] for k in keys if k in leads and leads[k]["lane"] == lane]
+    else:
+        picked = [l for l in leads.values() if l["lane"] == lane and l["status"] == "new" and (l.get("score") or 0) >= floor]
+    picked.sort(key=lambda l: l.get("score") or 0, reverse=True)
+    return c, picked
+
+
+def build_approval_xlsx(c, lane, picked):
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.worksheet.datavalidation import DataValidation
+    icp = c["icp"]
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "For approval"
+    person = lane in PERSON_LANES
+    head = (["Approve (Yes or No)", "Your notes", "Name", "Title", "Company", "Website", "Fit score out of 10",
+             "What the company does", "Why we want to reach out", "Proof 1", "Proof 2", "Proof 3", "Found on", "Ref"]
+            if person else
+            ["Approve (Yes or No)", "Your notes", "Company", "Website", "Who we would invite", "Fit score out of 10",
+             "What the company does", "Why we want to reach out", "Proof 1", "Proof 2", "Proof 3", "Found on", "Ref"])
+    ws.append(head)
+    for l in picked:
+        links = [e.get("url", "") for e in (l.get("evidence") or []) if e.get("url")][:3]
+        links += [""] * (3 - len(links))
+        site = l.get("domain") or l.get("website") or ""
+        found = (l.get("first_seen") or "")[:10]
+        score = l.get("score")
+        common = [l.get("what_they_do", ""), why_line(l, icp, c["name"])] + links + [found, l["key"]]
+        if person:
+            ws.append(["", "", l.get("name", ""), l.get("title", ""), l.get("company", ""), site,
+                       round(score, 1) if isinstance(score, (int, float)) else ""] + common)
+        else:
+            invite = ", ".join({"ceo": "CEO", "marketing": "Head of marketing", "sales": "Head of sales",
+                                "engineering": "Head of engineering", "it": "Head of IT", "finance": "Finance lead",
+                                "operations": "Head of operations", "hr": "Head of people"}.get(x, x) for x in l.get("invite", ["ceo"]))
+            ws.append(["", "", l.get("company", ""), site, invite,
+                       round(score, 1) if isinstance(score, (int, float)) else ""] + common)
+    bold = Font(bold=True, color="FFFFFF")
+    fill = PatternFill("solid", fgColor="16233B")
+    for cell in ws[1]:
+        cell.font, cell.fill = bold, fill
+        cell.alignment = Alignment(wrap_text=True, vertical="center")
+    ws.row_dimensions[1].height = 32
+    yes_fill = PatternFill("solid", fgColor="FFF4D6")
+    widths = ([16, 28, 22, 26, 26, 22, 10, 40, 60, 30, 30, 30, 12, 8] if person
+              else [16, 28, 28, 22, 22, 10, 40, 60, 30, 30, 30, 12, 8])
+    for i, w in enumerate(widths):
+        ws.column_dimensions[chr(65 + i)].width = w
+    for row in ws.iter_rows(min_row=2):
+        for cell in row:
+            cell.alignment = Alignment(wrap_text=True, vertical="top")
+        row[0].fill = yes_fill
+        row[1].fill = yes_fill
+    ref_col = chr(64 + len(head))
+    ws.column_dimensions[ref_col].hidden = True
+    ws.freeze_panes = "C2"
+    ws.auto_filter.ref = f"A1:{ref_col}{max(ws.max_row, 1)}"
+    if picked:
+        dv = DataValidation(type="list", formula1='"Yes,No"', allow_blank=True)
+        dv.error, dv.errorTitle = "Please choose Yes or No", "Approve"
+        ws.add_data_validation(dv)
+        dv.add(f"A2:A{ws.max_row}")
+    how = wb.create_sheet("How to use")
+    for line in [
+        f"{c['name']}: people we would like to invite onto the show",
+        "",
+        "1. Read each row. The column 'Why we want to reach out' says why they are on the list, and the proof links show where we found them.",
+        "2. In the first column choose Yes to approve or No to leave them out. Leave it blank if you are not sure yet.",
+        "3. Add anything we should know in 'Your notes', for example an existing relationship or a better person to approach.",
+        "4. Send the file back. Nobody on this list is contacted until you approve them, and anyone marked No is never contacted.",
+        "",
+        "Fit score: how closely the person and their company match your ideal guest, out of 10. We only list people at 7 or above.",
+    ]:
+        how.append([line])
+    how.column_dimensions["A"].width = 120
+    how["A1"].font = Font(bold=True, size=13)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+@app.post("/api/clients/<cid>/approval/export")
+def approval_export(cid):
+    body = request.get_json(silent=True) or request.form
+    lane = body.get("lane", "podcast")
+    keys = body.get("keys") or []
+    if isinstance(keys, str):
+        keys = [k for k in keys.split(",") if k]
+    c, picked = approval_rows(cid, lane, keys)
+    if not picked:
+        return jsonify(error="Nothing to send for approval. Pick leads, or run a search first"), 400
+    blob = build_approval_xlsx(c, lane, picked)
+    stamp = now()
+    for l in picked:
+        if l["status"] in ("new", "exported", "awaiting"):
+            l["status"] = "awaiting"
+        l["approval_sent"] = stamp
+    save()
+    safe = re.sub(r"[^A-Za-z0-9]+", "_", c["name"]).strip("_")
+    name = f"{safe}_{'Guests' if lane in PERSON_LANES else 'Companies'}_for_approval_{time.strftime('%Y-%m-%d')}.xlsx"
+    return Response(blob, mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"', "X-Count": str(len(picked))})
+
+
+def _read_sheet(f):
+    """Rows of an uploaded approval sheet as dicts, from Excel or CSV."""
+    name = (f.filename or "").lower()
+    raw = f.read()
+    if name.endswith((".xlsx", ".xlsm")):
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(raw), data_only=True, read_only=True)
+        ws = wb["For approval"] if "For approval" in wb.sheetnames else wb.worksheets[0]
+        rows = [["" if v is None else str(v).strip() for v in r] for r in ws.iter_rows(values_only=True)]
+    else:
+        rows = list(csv.reader(io.StringIO(raw.decode("utf-8-sig", "replace"))))
+    head_i = next((i for i, r in enumerate(rows[:10]) if any(str(x).strip().lower() == "ref" for x in r)), None)
+    if head_i is None:
+        raise ValueError("This does not look like an approval sheet from the app: the hidden Ref column is missing")
+    head = [str(x).strip().lower() for x in rows[head_i]]
+    return [dict(zip(head, r)) for r in rows[head_i + 1:] if any(str(x).strip() for x in r)]
+
+
+@app.post("/api/clients/<cid>/approval/upload")
+def approval_upload(cid):
+    c = client_or_404(cid)
+    f = request.files.get("file")
+    if not f:
+        return jsonify(error="Choose the approval sheet the client sent back"), 400
+    try:
+        rows = _read_sheet(f)
+    except Exception as e:  # noqa: BLE001
+        return jsonify(error=f"Could not read that file: {e}"), 400
+    data = load()
+    leads = data["leads"].get(cid, {})
+    out = {"approved": 0, "declined": 0, "undecided": 0, "notes": 0, "unknown": 0}
+    no_list = []
+    for r in rows:
+        key = (r.get("ref") or "").strip()
+        l = leads.get(key)
+        if not l:
+            out["unknown"] += 1
+            continue
+        ans = (r.get("approve (yes or no)") or r.get("approve") or "").strip().lower()
+        note = (r.get("your notes") or r.get("notes") or "").strip()
+        if note:
+            l["client_notes"] = note
+            out["notes"] += 1
+        if ans in APPROVE_YES:
+            l["approval"] = "yes"
+            if l["status"] in ("awaiting", "new", "exported", "skipped"):
+                l["status"] = "approved"
+            out["approved"] += 1
+        elif ans in APPROVE_NO:
+            l["approval"] = "no"
+            l["status"] = "skipped"
+            out["declined"] += 1
+            no_list.append({"name": l.get("name", ""), "company": l.get("company", ""), "domain": l.get("domain", ""),
+                            "email": ""})
+        else:
+            out["undecided"] += 1
+        l["approval_answered"] = now()
+    save()
+    if no_list:
+        # the client said no: they are never found or contacted again
+        add_contacted(cid, no_list, f"{c['name']} said no on the approval sheet")
+    return jsonify(**out)
 
 
 # ------------------------------------------------------------------ upload emails back, push to Instantly
@@ -1889,6 +2129,12 @@ class AmfStop(Exception):
     pass
 
 
+def approval_on(cid):
+    """When the client approves every person, only approved leads get emails found or sent."""
+    c = load()["clients"].get(cid) or {}
+    return bool((c.get("icp") or {}).get("needs_approval"))
+
+
 def do_find_emails(cid, lane, keys):
     RUNS[cid] = {"running": True, "log": [], "started": now()}
     lines = RUNS[cid]["log"]
@@ -1897,7 +2143,12 @@ def do_find_emails(cid, lane, keys):
         lines.append(f"{time.strftime('%H:%M:%S')} {m}")
 
     try:
-        rows = _pick(cid, lane, keys, ("new", "exported"))
+        rows = _pick(cid, lane, keys, ("approved",) if approval_on(cid) else ("new", "exported", "approved"))
+        if approval_on(cid):
+            held = [l for l in rows if l.get("approval") != "yes"]
+            rows = [l for l in rows if l.get("approval") == "yes"]
+            if held:
+                log(f"Left out {plural_s(len(held), 'lead')} the client has not approved yet, so no credits were used on them")
         # never spend credits twice: a lead that already has an email, or was already sent, is left alone
         has = [l for l in rows if any(p.get("email") for p in l.get("contacts", [])) or l.get("status") == "contacted"]
         rows = [l for l in rows if l not in has]
@@ -2243,7 +2494,8 @@ def do_rescore(cid, lane, keys):
 
     try:
         c = load()["clients"][cid]
-        rows = [l for l in _pick(cid, lane, keys, ("new", "ready", "no_email")) if l["status"] in ("new", "ready", "no_email")]
+        rows = [l for l in _pick(cid, lane, keys, ("new", "ready", "no_email", "awaiting", "approved"))
+                if l["status"] in ("new", "ready", "no_email", "awaiting", "approved")]
         log(f"Rescoring {plural_s(len(rows), 'lead')} with the current scoring and ICP")
         before = {l["key"]: l.get("score") for l in rows}
         for l in rows:
@@ -2274,7 +2526,7 @@ def reopen_leads(cid):
     emails, names, moved = set(), set(), 0
     for k in keys:
         l = leads.get(k)
-        if not l or l["status"] not in ("contacted", "exported", "skipped", "no_email"):
+        if not l or l["status"] not in ("contacted", "exported", "skipped", "no_email", "awaiting", "approved"):
             continue
         has_email = any(p.get("email") for p in l.get("contacts", []))
         l["status"] = "ready" if has_email else "new"
@@ -2432,6 +2684,12 @@ def send_ready(cid):
         return jsonify(error=f"Add the Instantly API key and the {lane} campaign ID in this client's settings first"), 400
     rows = _pick(cid, lane, body.get("keys") or [], ("ready",))
     rows = [l for l in rows if l["status"] == "ready"]
+    if c["icp"].get("needs_approval"):
+        held = [l for l in rows if l.get("approval") != "yes"]
+        rows = [l for l in rows if l.get("approval") == "yes"]
+        if held and not rows:
+            return jsonify(error=f"{c['name']} approves every person first, and none of these has been approved yet. "
+                                 "Send them for approval, then upload the sheet they send back"), 400
     custom = bool(c["icp"].get("custom_emails"))
     unwritten = []
     if custom:

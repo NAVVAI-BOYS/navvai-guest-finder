@@ -171,7 +171,7 @@ textarea{min-height:96px;resize:vertical}
   .lanetabs .subtype button{font:inherit;font-size:13px;border:0;background:none;padding:4px 8px;border-radius:6px;cursor:pointer;color:#334155}
   .lanetabs .subtype button.on{background:#e2e8f0;font-weight:600}
   .ltype{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.3px;text-transform:uppercase;padding:2px 8px;border-radius:999px;margin-right:8px;vertical-align:middle}
-  .t-pod{background:#ffedd5;color:#9a3412}.t-spk{background:#e0f2fe;color:#075985}.t-both{background:#ede9fe;color:#5b21b6}.t-hire{background:#dcfce7;color:#166534}.t-rep{background:#fef9c3;color:#854d0e;margin-right:6px}.t-std{background:#fee2e2;color:#991b1b;margin-right:6px}.via.std{color:#991b1b;opacity:1;font-weight:600}
+  .t-pod{background:#ffedd5;color:#9a3412}.t-spk{background:#e0f2fe;color:#075985}.t-both{background:#ede9fe;color:#5b21b6}.t-hire{background:#dcfce7;color:#166534}.t-rep{background:#fef9c3;color:#854d0e;margin-right:6px}.t-std{background:#fee2e2;color:#991b1b;margin-right:6px}.t-ok{background:#dcfce7;color:#166534;margin-right:6px}.via.std{color:#991b1b;opacity:1;font-weight:600}
 
 /* ============ visual polish (Dec 2026) ============ */
 :root{--bg:#F3F5F9;--line:#E6EAF0;--muted:#5F6B7C;--shadow:0 1px 2px rgba(16,24,40,.04),0 4px 14px rgba(16,24,40,.06);--shadow-lg:0 2px 4px rgba(16,24,40,.05),0 12px 32px rgba(16,24,40,.10);--r:14px}
@@ -390,6 +390,8 @@ body:not(.running) .log::after{display:none}
       <label class="selall"><input type="checkbox" id="selAll"> Select all</label>
       <button class="btn ghost small" id="skipBtn">Skip</button>
       <button class="btn ghost small" id="reopenBtn" style="display:none" title="Put these back into the flow so they can be written and sent again">Move back to Ready</button>
+      <button class="btn ghost small" id="approvalBtn" title="An Excel sheet for the client: every person, why we want to reach out, and proof links, with a Yes or No column">Send for approval</button>
+      <label class="btn ghost small" id="approvalUpLabel" title="Upload the approval sheet the client sent back">Upload approvals<input type="file" id="approvalFile" accept=".xlsx,.csv" style="display:none"></label>
       <button class="btn ghost small" id="exportBtn">Export CSV</button>
       <button class="btn dark small" id="findBtn">Find emails</button>
 <button class="btn ghost small" id="rescoreBtn" title="Score these leads again with the current scoring and ICP">Rescore</button>
@@ -519,6 +521,8 @@ body:not(.running) .log::after{display:none}
       <div id="pvArea"><div class="toolbar"><button class="btn ghost small" id="pvNext" style="display:none">Try another lead</button><span class="mut" id="pvMsg" style="font-weight:600"></span></div>
       <div id="pvBox" style="display:none;border:1px solid #e5e7eb;border-radius:8px;padding:12px 14px;margin:10px 0;background:#fafafa;white-space:pre-wrap;font-size:14px;line-height:1.55"></div></div>
       <div class="grid2">
+        <div><label class="f">Client approves every person <small>only approved leads get emails found and sent</small></label><select id="s_needs_approval"><option value="0">No, we send without approval</option><option value="1">Yes, send for approval first</option></select></div>
+        <div class="mut" style="font-size:13px;align-self:end">Use Send for approval on the lead list. The client answers Yes or No in the sheet, you upload it back, and anyone marked No is never contacted.</div>
         <div><label class="f">Research each person first <small>a quick web read of their background, about 5 cents each</small></label><select id="s_research_people"><option value="1">Yes, so the email speaks to their experience</option><option value="0">No, use only what the finder found</option></select></div>
         <div></div>
         <div><label class="f">Send the written emails</label><select id="s_custom_emails"><option value="0">No, my campaign has its own wording</option><option value="1">Yes, my campaign uses {{subject}} and {{email_body}}</option></select></div>
@@ -760,7 +764,7 @@ function pollRun() {
 }
 
 // ---------------------------------------------------------------- leads
-const FILTERS = [["new", "New"], ["ready", "Ready to send"], ["no_email", "No email found"], ["contacted", "Sent"], ["exported", "Exported"], ["skipped", "Skipped"], ["all", "All"]];
+const FILTERS = [["new", "New"], ["awaiting", "Awaiting approval"], ["approved", "Approved"], ["ready", "Ready to send"], ["no_email", "No email found"], ["contacted", "Sent"], ["exported", "Exported"], ["skipped", "Skipped"], ["all", "All"]];
 function leadType(l) {
   if (l.lane === "hiring") return ["Hiring company", "t-hire"];
   const parts = [l.shows ? "Podcast guest" : "", l.events ? "speaker" : "", l.posts ? "writer" : ""].filter(Boolean);
@@ -830,7 +834,7 @@ async function loadLeads() {
 }
 
 function band(sc) { return sc >= 9 ? "s9" : sc >= 8 ? "s8" : sc >= 7 ? "s7" : "s0"; }
-const STATUS = {new: "New", ready: "Ready to send", no_email: "No email found", contacted: "Sent", exported: "Exported", skipped: "Skipped"};
+const STATUS = {new: "New", awaiting: "Awaiting approval", approved: "Approved", ready: "Ready to send", no_email: "No email found", contacted: "Sent", exported: "Exported", skipped: "Skipped"};
 
 function renderLeads() {
   $("#reopenBtn").style.display = ["contacted", "exported", "skipped", "no_email", "all"].includes(S.status) ? "" : "none";
@@ -843,6 +847,7 @@ function renderLeads() {
   $("#sendBtn").textContent = n ? `Send ${n} to Instantly` : "Send to Instantly";
   $("#sendBtn").title = n ? "Send the selected leads" : "Send every lead that is ready";
   $("#exportBtn").textContent = n ? `Export (${n})` : "Export CSV";
+  $("#approvalBtn").textContent = n ? `Send ${n} for approval` : "Send for approval";
   if (!rows.length) {
     $("#leads").innerHTML = `<div class="empty">${S.status === "new" ? `Nothing new yet. Pick a number on the ${({podcast: "Podcast guests and speakers", hiring: "Hiring companies"})[S.lane]} card and press Find.` : "Nothing here."}</div>`;
     return;
@@ -871,10 +876,11 @@ function renderLeads() {
     return `<div class="lead ${S.sel.has(l.key) ? "sel" : ""}" style="--i:${Math.min(li, 12)}">
       <input type="checkbox" data-key="${esc(l.key)}" ${S.sel.has(l.key) ? "checked" : ""} aria-label="Select">
       <div>
-        <div class="top"><span class="ltype ${leadType(l)[1]}">${leadType(l)[0]}</span>${l.replied ? `<span class="ltype t-rep">Replied</span>` : ""}${(l.contacts || []).some(p => p.draft && p.draft.fallback && !p.draft.edited) ? `<span class="ltype t-std" title="The personal line could not be written, so this is the standard email. Tick it and press Write emails to try again">Standard email</span>` : ""}${top}</div>
+        <div class="top"><span class="ltype ${leadType(l)[1]}">${leadType(l)[0]}</span>${l.replied ? `<span class="ltype t-rep">Replied</span>` : ""}${l.approval === "yes" ? `<span class="ltype t-ok">Client approved</span>` : l.approval === "no" ? `<span class="ltype t-std">Client said no</span>` : l.status === "awaiting" ? `<span class="ltype t-rep">Awaiting approval</span>` : ""}${(l.contacts || []).some(p => p.draft && p.draft.fallback && !p.draft.edited) ? `<span class="ltype t-std" title="The personal line could not be written, so this is the standard email. Tick it and press Write emails to try again">Standard email</span>` : ""}${top}</div>
         <div class="what">${l.what_they_do ? esc(l.what_they_do) : `<span class="mut">No description found on their website.</span>`}</div>
         <div class="facts">${facts}</div>
         <div class="because">${because}</div>
+        ${l.client_notes ? `<div class="because"><b>Client note:</b> ${esc(l.client_notes)}</div>` : ""}
         ${people ? `<div class="people">${people}</div>` : ""}
         ${drafts}
       </div>
@@ -975,6 +981,30 @@ $("#exportBtn").onclick = async () => {
   toast("Exported"); S.sel = new Set(); await loadState(true); loadLeads();
 };
 
+$("#approvalBtn").onclick = async () => {
+  const keys = [...S.sel];
+  const btn = $("#approvalBtn"); btn.disabled = true;
+  try {
+    const r = await fetch(`/api/clients/${S.cid}/approval/export`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({lane: S.lane, keys})});
+    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || "Could not make the approval sheet"); }
+    const name = (r.headers.get("Content-Disposition") || "").match(/filename="(.+)"/)?.[1] || "for_approval.xlsx";
+    const a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob()); a.download = name; a.click();
+    toast(`${plural(+r.headers.get("X-Count") || 0, "lead")} in the approval sheet. They now wait in Awaiting approval until the client answers`);
+    S.sel = new Set(); await loadState(true); loadLeads();
+  } catch (e) { toast(e.message); }
+  btn.disabled = false;
+};
+$("#approvalFile").onchange = async () => {
+  const f = $("#approvalFile").files[0]; if (!f) return;
+  const fd = new FormData(); fd.append("file", f);
+  try {
+    const r = await api(`/api/clients/${S.cid}/approval/upload`, {method: "POST", body: fd});
+    toast(`${plural(r.approved, "approval")}, ${r.declined} said no (never contacted)` + (r.undecided ? `, ${r.undecided} not answered yet` : "") + (r.notes ? `, ${plural(r.notes, "note")} saved` : "") + (r.unknown ? `, ${r.unknown} rows not recognised` : ""));
+    await loadState(true); loadLeads();
+  } catch (e) { toast(e.message); }
+  $("#approvalFile").value = "";
+};
+
 // ---------------------------------------------------------------- upload a file
 $("#upBtn").onclick = async () => {
   const f = $("#upFile").files[0]; if (!f) return toast("Choose a CSV file");
@@ -1047,6 +1077,7 @@ function fillSettings() {
   $("#pvClient").innerHTML = S.clients.map(x => `<option value="${esc(x.id)}" ${x.id === S.cid ? "selected" : ""}>${esc(x.name)}</option>`).join("");
   $("#pvBox").style.display = "none"; $("#pvNext").style.display = "none"; $("#pvMsg").textContent = "";
   $("#s_custom_emails").value = c.icp.custom_emails ? "1" : "0";
+  $("#s_needs_approval").value = c.icp.needs_approval ? "1" : "0";
   $("#s_research_people").value = c.icp.research_people === false ? "0" : "1";
   if (S.spend) $("#spendLine").textContent = `This month, all clients: about $${S.spend.spent.toFixed(2)} of the $${S.spend.cap} budget`;
   $("#s_key").value = ""; $("#keyHint").textContent = c.instantly.key_hint ? `set (${c.instantly.key_hint})` : "not set";
@@ -1090,7 +1121,7 @@ $("#pvBtn").onclick = () => preview(false, "podcast");
 $("#pvHire").onclick = () => preview(false, "hiring");
 $("#pvNext").onclick = () => preview(true);
 $("#saveBtn").onclick = async () => {
-  const icp = {summary: $("#s_summary").value, auto_daily: $("#s_auto_daily").value === "1", custom_emails: $("#s_custom_emails").value === "1", research_people: $("#s_research_people").value === "1"};
+  const icp = {summary: $("#s_summary").value, auto_daily: $("#s_auto_daily").value === "1", custom_emails: $("#s_custom_emails").value === "1", needs_approval: $("#s_needs_approval").value === "1", research_people: $("#s_research_people").value === "1"};
   INVITE.forEach(f => icp[f] = $("#s_" + f).value);
   LISTS.forEach(f => icp[f] = $("#s_" + f).value);
   NUMS.forEach(f => icp[f] = $("#s_" + f).value);
