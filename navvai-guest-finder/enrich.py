@@ -30,8 +30,10 @@ COUNTRY_WORDS = {
     "ca": ["canada", "toronto", "vancouver", "montreal", "ottawa", "calgary"],
     "au": ["australia", "sydney", "melbourne"], "ae": ["dubai", "abu dhabi", "uae"],
     "ie": ["ireland", "dublin"], "de": ["germany", "berlin", "munich"], "nl": ["netherlands", "amsterdam"],
+    "in": ["india", "bengaluru", "bangalore", "mumbai", "hyderabad", "pune", "new delhi", "gurugram", "noida", "chennai", "+91"],
+    "sg": ["singapore", "+65"],
 }
-TLD_COUNTRY = {".co.uk": "gb", ".uk": "gb", ".ca": "ca", ".com.au": "au", ".ae": "ae", ".ie": "ie", ".de": "de", ".nl": "nl"}
+TLD_COUNTRY = {".co.uk": "gb", ".uk": "gb", ".ca": "ca", ".com.au": "au", ".ae": "ae", ".ie": "ie", ".de": "de", ".nl": "nl", ".in": "in", ".co.in": "in", ".sg": "sg", ".com.sg": "sg"}
 
 
 def _has(text, words):
@@ -278,8 +280,38 @@ def score(lead, icp, site):
     if ex:
         total = min(total, 2.0)
         reasons.append({"label": "Ruled out", "points": 0, "max": 0, "note": "Mentions " + ", ".join(ex[:2])})
-    band = "Excellent fit" if total >= 9 else "Strong fit" if total >= 8 else "Good fit" if total >= 7 else "Below 7"
+    band = ("Excellent fit" if total >= 9 else "Strong fit" if total >= 8 else "Good fit" if total >= 7
+            else "Possible fit" if total >= 6 else "Below 6")
     return total, band, reasons
+
+
+BUYER_NAME = re.compile(r"\b(city of|town of|village of|county|municipal|utility|utilities|water district|water authority|"
+                        r"sewer|public works|special utility|water supply|rural water|irrigation district|river authority|authority|"
+                        r"resources|petroleum|exploration|producing|production company|operating|midstream|pipeline)\b", re.I)
+PARTNER_WORDS = re.compile(r"\b(distributor|distribution|manufacturer'?s? rep|rep firm|representatives?|system integrator|integrator|"
+                           r"integration|automation|controls|instrumentation|instruments|sensors?|telemetry|scada|plc|rtu|"
+                           r"hardware|manufacturer|manufactures|software|iiot|iot|engineering firm|panel|radios?)\b", re.I)
+BUYER_WORDS = re.compile(r"\b(water utility|wastewater treatment|our customers? and ratepayers|ratepayers|serving residents|"
+                         r"exploration and production|e&p|oil and gas producer|operator of|we operate|midstream|"
+                         r"municipal water|water and sewer service)\b", re.I)
+
+
+def segment(lead, site):
+    """For clients that sort people into potential partners and potential buyers (SitePro): which one this person's company is.
+    The company name decides first (a city or a utility is a buyer), then what the website says."""
+    name = lead.get("company") or ""
+    text = " ".join([(site or {}).get("title", ""), (site or {}).get("about", ""), ((site or {}).get("text") or "")[:4000],
+                     lead.get("what_they_do") or ""])
+    if BUYER_NAME.search(name) and not PARTNER_WORDS.search(name):
+        return "buyer"
+    if PARTNER_WORDS.search(name):
+        return "partner"
+    p, b = len(PARTNER_WORDS.findall(text)), len(BUYER_WORDS.findall(text))
+    if b and b >= p:
+        return "buyer"
+    if p:
+        return "partner"
+    return ""
 
 
 def what_they_do(lead, site):
@@ -303,6 +335,8 @@ def enrich(leads, icp, log):
         lead["website"] = site["domain"] if site else lead.get("domain", "")
         lead["what_they_do"] = what_they_do(lead, site)
         lead["score"], lead["band"], lead["score_reasons"] = score(lead, icp, site)
+        if icp.get("segments"):
+            lead["segment"] = segment(lead, site)
         lead.pop("site_links", None)
         lead.pop("ai", None)
     log(f"Read {read} of {len(leads)} company websites and scored each lead against the ICP")

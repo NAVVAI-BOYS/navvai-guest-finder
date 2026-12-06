@@ -752,7 +752,8 @@ def merge_people(guests, speakers):
 SENIOR = re.compile(r"\b(founder|co ?founder|ceo|chief|president|owner|partner|principal|managing director|md|"
                     r"cxo|cto|cfo|coo|cmo|cro|cpo|ciso|cio|vp|vice president|svp|evp|head of|head|director|gm|general manager|"
                     r"advisor|adviser|banker|cpa|attorney|lawyer|broker|lender|product manager|program manager|channel manager|"
-                    r"partner manager|partnerships manager|sales manager)\b", re.I)
+                    r"partner manager|partnerships manager|sales manager|superintendent|plant manager|operations manager|"
+                    r"scada manager|utilities manager|utility manager|production manager|public works director)\b", re.I)
 NOT_ICP = re.compile(r"\b(coach|coaching|author|professor|lecturer|student|intern|recruiter|journalist|reporter|editor|"
                      r"influencer|podcaster|host of|speaker|keynote speaker|investor|venture capitalist|vc|angel|"
                      r"analyst|associate|assistant|coordinator|specialist|representative|consultant|freelance|"
@@ -760,6 +761,11 @@ NOT_ICP = re.compile(r"\b(coach|coaching|author|professor|lecturer|student|inter
 BIG = {"google", "alphabet", "microsoft", "amazon", "aws", "apple", "meta", "facebook", "ibm", "oracle", "salesforce",
        "deloitte", "accenture", "pwc", "ey", "ernst young", "kpmg", "mckinsey", "bcg", "bain", "jpmorgan", "jp morgan",
        "goldman sachs", "morgan stanley", "walmart", "cisco", "intel", "nvidia", "adobe", "sap", "linkedin", "netflix"}
+
+
+PUBLIC_BODY = re.compile(r"\b(city of|town of|village of|county|counties|municipal|municipality|utility district|water district|"
+                         r"water authority|sewer district|public works|department of|dept of|state of|authority|"
+                         r"university|college|school district|epa|army corps|national laboratory|government)\b", re.I)
 
 
 def prefilter_people(people, icp, log=None):
@@ -779,6 +785,8 @@ def prefilter_people(people, icp, log=None):
         why = ""
         if company in BIG:
             why = "Works at a very large corporation"
+        elif icp.get("skip_public_sector") and PUBLIC_BODY.search(p.get("company") or ""):
+            why = "Works for a utility, city or other public body, a customer rather than a partner"
         elif title and NOT_ICP.search(title) and not re.search(r"\b(founder|ceo|owner)\b", title, re.I):
             why = "Title outside the guest ICP"
         elif title and not SENIOR.search(title):

@@ -435,7 +435,8 @@ def find_presence(kind, query, icp_summary="", pages=3, skip_urls=None):
 # ---------------------------------------------------------------- jobs
 
 COUNTRY_NAMES = {"us": "United States", "gb": "United Kingdom", "ca": "Canada", "au": "Australia",
-                 "ae": "United Arab Emirates", "ie": "Ireland", "de": "Germany", "nl": "Netherlands"}
+                 "ae": "United Arab Emirates", "ie": "Ireland", "de": "Germany", "nl": "Netherlands",
+                 "in": "India", "sg": "Singapore"}
 
 
 def _first(d, *keys):

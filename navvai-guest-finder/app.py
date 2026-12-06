@@ -635,6 +635,110 @@ def ph_icp_v2():
     save()
 
 
+SKYRELIS_ICP_V2 = {
+    "summary": "Skyrelis (Jaz Lin) buyers, from her ICP briefs and the 2 Dec 2026 call: companies of 20 to 300 staff (best 20 to 50) that "
+               "sell AI agents, or a platform to build them, to enterprise or regulated customers who each want their own rules. "
+               "Three types: (A) AI and data consultancies, integrators and agencies turning client work into a product; "
+               "(B) US vendors whose agents act for enterprise customers in healthcare, insurance, finance, customer service and procurement; "
+               "(C) companies from Canada, the UK and Europe, India, South America and Asia entering the US market. "
+               "Product in market with paying or pilot customers, seed to Series B. Agents that take actions, not chat only. "
+               "Invite the CEO, CTO, VP Engineering or head of product, not CISOs or AI and ML titles. "
+               "Not a fit: pure service firms with no product, chatbot or copilot only, very large firms with platform teams, "
+               "anyone selling agent governance or security, and agent frameworks (partners, not buyers). Show: The Agent Control Room.",
+    "countries": ["us", "ca", "gb", "in", "sg"],
+    "industries": ["ai agents", "ai agent", "agentic", "agentic ai", "autonomous agents", "llm", "generative ai", "genai",
+                   "conversational ai", "ai platform", "agent platform", "ai assistant", "ai automation", "ai native",
+                   "artificial intelligence", "machine learning", "saas", "enterprise software", "b2b software", "platform",
+                   "ai consultancy", "ai consulting", "data consultancy", "system integrator", "ai agency",
+                   "healthcare", "insurance", "insurtech", "financial services", "fintech", "customer service",
+                   "customer experience", "contact center", "procurement", "regtech", "legal tech"],
+    "titles": ["ceo", "chief executive officer", "founder", "co founder", "president", "cto", "chief technology officer",
+               "vp engineering", "vp of engineering", "head of engineering", "svp engineering", "director of engineering",
+               "cpo", "chief product officer", "vp product", "vp of product", "head of product", "managing director",
+               "general manager"],
+    "podcast_topics": ["ai agents in production", "agentic ai enterprise", "enterprise ai adoption", "ai product leadership",
+                       "saas cto", "ai startup founder", "llm applications", "conversational ai", "ai in healthcare",
+                       "insurtech ai", "fintech ai", "customer service ai", "ai consultancy", "ai trust and transparency",
+                       "scaling saas into the us market"],
+    "event_topics": ["AI agents and agentic AI conferences (AI Engineer World's Fair, agentic AI summits)",
+                     "enterprise AI and LLMs in production",
+                     "SaaS founder, CTO and product leader events (SaaStr, product and engineering leadership summits)",
+                     "AI in healthcare, insurance and financial services",
+                     "international tech companies entering the US market (trade missions, US expansion programmes)",
+                     "AI consultancies and system integrators building AI products"],
+    "hiring_roles": ["forward deployed engineer", "solutions engineer", "ai engineer", "applied ai engineer",
+                     "platform engineer", "enterprise account executive", "head of us sales", "us country manager",
+                     "vp engineering", "head of product", "security compliance manager", "soc 2",
+                     "customer success engineer", "implementation engineer"],
+    "exclude": ["staffing", "recruitment", "superblocks", "vectara", "zbrain", "crewai", "composio", "llamaindex",
+                "voiceflow", "botpress", "ai governance platform", "agent security platform", "ai security platform",
+                "guardrails platform", "microsoft", "google", "amazon", "salesforce", "ibm", "oracle", "accenture",
+                "deloitte"],
+    "min_employees": 20, "max_employees": 300,
+}
+
+
+def sitepro_skip_public():
+    """SitePro looks for channel partners: utilities, cities and other public bodies are its customers, so they are not scored."""
+    data = load()
+    if data.get("sitepro_public_v1") == 1:
+        return
+    for c in data["clients"].values():
+        if c["name"].strip().lower() == "sitepro":
+            c["icp"]["skip_public_sector"] = True
+    data["sitepro_public_v1"] = 1
+    save()
+
+
+SITEPRO_V3 = {
+    "summary": "Companies that fit SitePro and could work with them, found through podcasts, events and posts. They do not need to "
+               "partner with SitePro already: that is what the conversation with Dustin is for. FIRST PRIORITY, potential partners: "
+               "US companies excellent at one piece of the industrial stack (sensors, I/O, controllers, RTUs, telemetry radios, edge "
+               "hardware, pumps and panels), regional automation distributors and reps, SCADA and controls integrators, engineering "
+               "firms with a SCADA practice, and software or AI companies next to SCADA data, that do not sell their own SCADA or "
+               "cloud platform. SECOND, potential buyers: water and wastewater utilities, rural water systems, irrigation districts, "
+               "and oil and gas producers and midstream operators that run remote sites. Water, wastewater and oil and gas first, "
+               "then agriculture and industrial. Extra weight on TX, NM, OK, CO, KS, AZ, LA, Mountain West and Plains. Not "
+               "competitors: anyone selling their own SCADA or remote monitoring platform, and national giants like Siemens, "
+               "Rockwell, Schneider, Emerson, Honeywell, GE Vernova and AVEVA.",
+    "min_score": 6, "skip_public_sector": False, "segments": True,
+}
+SITEPRO_BUYER_TITLES = ["general manager", "director of operations", "operations manager", "vp operations", "vp of operations",
+                        "scada manager", "director of utilities", "utilities director", "public works director",
+                        "superintendent", "plant manager", "production manager", "water director", "chief operating officer", "coo"]
+SITEPRO_BUYER_INDUSTRIES = ["water utility", "wastewater utility", "rural water", "water district", "irrigation district",
+                            "oil and gas producer", "exploration and production", "midstream", "produced water", "municipal water"]
+
+
+def sitepro_icp_v3():
+    """SitePro: score 6 and up, potential buyers (utilities and operators) in as well as potential partners, partners first."""
+    data = load()
+    if data.get("sitepro_icp_v3") == 1:
+        return
+    for c in data["clients"].values():
+        if c["name"].strip().lower() == "sitepro":
+            i = c["icp"]
+            i.update(SITEPRO_V3)
+            i["titles"] = list(dict.fromkeys((i.get("titles") or []) + SITEPRO_BUYER_TITLES))
+            i["industries"] = list(dict.fromkeys((i.get("industries") or []) + SITEPRO_BUYER_INDUSTRIES))
+            i.pop("source_map", None)  # map again now buyers are in
+    data["sitepro_icp_v3"] = 1
+    save()
+
+
+def skyrelis_icp_v2():
+    """Skyrelis's ICP from Jaz's briefs and the 2 Dec 2026 call. Keeps her host name and invite settings."""
+    data = load()
+    if data.get("skyrelis_icp_v2") == 1:
+        return
+    for c in data["clients"].values():
+        if c["name"].strip().lower() == "skyrelis":
+            c["icp"].update(copy.deepcopy(SKYRELIS_ICP_V2))
+            c["icp"].pop("source_map", None)  # map again for the new ICP
+    data["skyrelis_icp_v2"] = 1
+    save()
+
+
 def sitepro_approval_on():
     """SitePro wants to see and approve every person before anyone is contacted."""
     data = load()
@@ -643,6 +747,7 @@ def sitepro_approval_on():
     for c in data["clients"].values():
         if c["name"].strip().lower() == "sitepro":
             c["icp"]["needs_approval"] = True
+            c["icp"]["skip_public_sector"] = True
     data["sitepro_approval_v1"] = 1
     save()
 
@@ -742,6 +847,9 @@ def seed():
         sitepro_icp_v2()
         ph_icp_v2()
         sitepro_approval_on()
+        skyrelis_icp_v2()
+        sitepro_skip_public()
+        sitepro_icp_v3()
         return
     for s in SEEDS:
         cid = new_id()
@@ -753,6 +861,11 @@ def seed():
             icp.update(copy.deepcopy(PH_ICP_V2))
         if s["name"].lower() == "sitepro":
             icp["needs_approval"] = True
+            icp.update(SITEPRO_V3)
+            icp["titles"] = list(dict.fromkeys((icp.get("titles") or []) + SITEPRO_BUYER_TITLES))
+            icp["industries"] = list(dict.fromkeys((icp.get("industries") or []) + SITEPRO_BUYER_INDUSTRIES))
+        if s["name"].lower() == "skyrelis":
+            icp.update(copy.deepcopy(SKYRELIS_ICP_V2))
         icp.update(INVITE_DEFAULTS.get(s["name"].lower(), {}))
         icp["invite_template"] = icp.get("invite_template") or DEFAULT_TEMPLATE
         icp["invite_template_hiring"] = icp.get("invite_template_hiring") or DEFAULT_HIRING_TEMPLATE
@@ -763,7 +876,7 @@ def seed():
         data["contacted"][cid] = []
         data["runs"][cid] = []
     data["loose_v"] = 1
-    data["sitepro_icp_v2"] = data["ph_icp_v2"] = data["sitepro_approval_v1"] = 1
+    data["sitepro_icp_v2"] = data["ph_icp_v2"] = data["sitepro_approval_v1"] = data["skyrelis_icp_v2"] = data["sitepro_public_v1"] = data["sitepro_icp_v3"] = 1
     save()
 
 
@@ -1114,8 +1227,8 @@ def update_client(cid):
         if f in icp:
             try:
                 c["icp"][f] = float(icp[f]) if f in ("max_usd", "min_score") else int(icp[f])
-                if f == "min_score" and not 7 <= c["icp"][f] <= 10:
-                    return jsonify(error="The lowest score to keep must be between 7 and 10"), 400
+                if f == "min_score" and not 6 <= c["icp"][f] <= 10:
+                    return jsonify(error="The lowest score to keep must be between 6 and 10"), 400
                 if f.startswith("target_") and c["icp"][f] not in AMOUNTS:
                     return jsonify(error="Pick 20, 50, 100, 250, 500 or 1000"), 400
             except (TypeError, ValueError):
@@ -1402,7 +1515,8 @@ def do_run(cid, which, amount=None):
                 noun = {"podcast": ("person", "people"),
                         "hiring": ("company", "companies")}[lane][0 if n_b == 1 else 1]
                 log(f"{n_b} {noun} scored under {floor:g} out of 10 and {'was' if n_b == 1 else 'were'} left out")
-            fresh = sorted([r for r in fresh if r.get("score", 0) >= floor], key=lambda r: r["score"], reverse=True)
+            fresh = sorted([r for r in fresh if r.get("score", 0) >= floor], reverse=True,
+                           key=lambda r: (r.get("segment") == "partner", r["score"]))  # potential partners first, then buyers
             ordered += rest + fresh
         for r in ordered:
             found[r["lane"]] += 1
@@ -1801,6 +1915,7 @@ def export(cid):
             rows.append({"full_name": l["name"], "first_name": first, "last_name": last, "company_name": l["company"],
                          "domain": l.get("domain", ""), "title": l["title"], "icp_score": l.get("score", ""),
                          "fit": l.get("band", ""), "what_they_do": l.get("what_they_do", ""), "shows": l.get("shows", ""),
+                         "type": SEGMENT_LABEL.get(l.get("segment") or "", "") if c["icp"].get("segments") else "",
                          "proof": l["evidence"][0]["url"] if l["evidence"] else "", "lead_key": l["key"]})
         else:
             for cat in l.get("invite", ["ceo"]):
@@ -1811,8 +1926,8 @@ def export(cid):
         l["status"] = "exported"
         l["exported"] = now()
     save()
-    header = (["full_name", "first_name", "last_name", "company_name", "domain", "title", "icp_score", "fit", "what_they_do",
-               "shows", "proof", "lead_key"]
+    header = (["full_name", "first_name", "last_name", "company_name", "domain", "title", "type", "icp_score", "fit",
+               "what_they_do", "shows", "proof", "lead_key"]
               if lane in PERSON_LANES else ["company_name", "domain", "decision_maker_category", "icp_score", "fit", "what_they_do",
                                          "hiring_for", "proof", "lead_key"])
     safe = re.sub(r"[^A-Za-z0-9]+", "_", c["name"]).strip("_")
@@ -1821,6 +1936,8 @@ def export(cid):
 
 # ------------------------------------------------------------------ client approval sheet: the client sees and approves every person
 
+SEGMENT_LABEL = {"partner": "Potential partner", "buyer": "Potential buyer, not a channel partner",
+                 "": "Not sure, check before approving"}
 APPROVE_YES = {"yes", "y", "approve", "approved", "ok", "go", "true", "1", "x"}
 APPROVE_NO = {"no", "n", "reject", "rejected", "decline", "declined", "skip", "false", "0"}
 
@@ -1876,7 +1993,7 @@ def approval_rows(cid, lane, keys):
         picked = [leads[k] for k in keys if k in leads and leads[k]["lane"] == lane]
     else:
         picked = [l for l in leads.values() if l["lane"] == lane and l["status"] == "new" and (l.get("score") or 0) >= floor]
-    picked.sort(key=lambda l: l.get("score") or 0, reverse=True)
+    picked.sort(key=lambda l: (l.get("segment") == "partner", l.get("score") or 0), reverse=True)
     return c, picked
 
 
@@ -1889,10 +2006,10 @@ def build_approval_xlsx(c, lane, picked):
     ws = wb.active
     ws.title = "For approval"
     person = lane in PERSON_LANES
-    head = (["Approve (Yes or No)", "Your notes", "Name", "Title", "Company", "Website", "Fit score out of 10",
+    head = (["Approve (Yes or No)", "Your notes", "Name", "Title", "Company", "Website", "Type", "Fit score out of 10",
              "What the company does", "Why we want to reach out", "Proof 1", "Proof 2", "Proof 3", "Found on", "Ref"]
             if person else
-            ["Approve (Yes or No)", "Your notes", "Company", "Website", "Who we would invite", "Fit score out of 10",
+            ["Approve (Yes or No)", "Your notes", "Company", "Website", "Type", "Who we would invite", "Fit score out of 10",
              "What the company does", "Why we want to reach out", "Proof 1", "Proof 2", "Proof 3", "Found on", "Ref"])
     ws.append(head)
     for l in picked:
@@ -1902,14 +2019,15 @@ def build_approval_xlsx(c, lane, picked):
         found = (l.get("first_seen") or "")[:10]
         score = l.get("score")
         common = [l.get("what_they_do", ""), why_line(l, icp, c["name"])] + links + [found, l["key"]]
+        kind = SEGMENT_LABEL.get(l.get("segment") or "", "") if icp.get("segments") else ""
         if person:
-            ws.append(["", "", l.get("name", ""), l.get("title", ""), l.get("company", ""), site,
+            ws.append(["", "", l.get("name", ""), l.get("title", ""), l.get("company", ""), site, kind,
                        round(score, 1) if isinstance(score, (int, float)) else ""] + common)
         else:
             invite = ", ".join({"ceo": "CEO", "marketing": "Head of marketing", "sales": "Head of sales",
                                 "engineering": "Head of engineering", "it": "Head of IT", "finance": "Finance lead",
                                 "operations": "Head of operations", "hr": "Head of people"}.get(x, x) for x in l.get("invite", ["ceo"]))
-            ws.append(["", "", l.get("company", ""), site, invite,
+            ws.append(["", "", l.get("company", ""), site, kind, invite,
                        round(score, 1) if isinstance(score, (int, float)) else ""] + common)
     bold = Font(bold=True, color="FFFFFF")
     fill = PatternFill("solid", fgColor="16233B")
@@ -1918,8 +2036,8 @@ def build_approval_xlsx(c, lane, picked):
         cell.alignment = Alignment(wrap_text=True, vertical="center")
     ws.row_dimensions[1].height = 32
     yes_fill = PatternFill("solid", fgColor="FFF4D6")
-    widths = ([16, 28, 22, 26, 26, 22, 10, 40, 60, 30, 30, 30, 12, 8] if person
-              else [16, 28, 28, 22, 22, 10, 40, 60, 30, 30, 30, 12, 8])
+    widths = ([16, 28, 22, 26, 26, 22, 30, 10, 40, 60, 30, 30, 30, 12, 8] if person
+              else [16, 28, 28, 22, 30, 22, 10, 40, 60, 30, 30, 30, 12, 8])
     for i, w in enumerate(widths):
         ws.column_dimensions[chr(65 + i)].width = w
     for row in ws.iter_rows(min_row=2):
@@ -1945,8 +2063,13 @@ def build_approval_xlsx(c, lane, picked):
         "3. Add anything we should know in 'Your notes', for example an existing relationship or a better person to approach.",
         "4. Send the file back. Nobody on this list is contacted until you approve them, and anyone marked No is never contacted.",
         "",
-        "Fit score: how closely the person and their company match your ideal guest, out of 10. We only list people at 7 or above.",
-    ]:
+        f"Fit score: how closely the person and their company match your ideal guest, out of 10. "
+        f"We only list people at {float(icp.get('min_score') or 7):g} or above.",
+    ] + ([
+        "",
+        "Type: 'Potential partner' companies come first. 'Potential buyer' rows are utilities and operators: please note they "
+        "are possible customers for you, not channel partners, so the conversation with them is a different one.",
+    ] if icp.get("segments") else []):
         how.append([line])
     how.column_dimensions["A"].width = 120
     how["A1"].font = Font(bold=True, size=13)
