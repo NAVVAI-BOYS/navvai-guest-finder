@@ -726,6 +726,22 @@ def sitepro_icp_v3():
     save()
 
 
+SITEPRO_PLACES = ["Texas", "New Mexico", "Oklahoma", "Colorado", "Kansas", "Arizona", "Louisiana", "Wyoming", "Utah",
+                  "North Dakota", "Montana", "Nebraska"]
+
+
+def sitepro_places_v1():
+    """SitePro's deeper hiring rounds search its home states first."""
+    data = load()
+    if data.get("sitepro_places_v1") == 1:
+        return
+    for c in data["clients"].values():
+        if c["name"].strip().lower() == "sitepro":
+            c["icp"]["hiring_places"] = list(SITEPRO_PLACES)
+    data["sitepro_places_v1"] = 1
+    save()
+
+
 def skyrelis_icp_v2():
     """Skyrelis's ICP from Jaz's briefs and the 2 Dec 2026 call. Keeps her host name and invite settings."""
     data = load()
@@ -850,6 +866,7 @@ def seed():
         skyrelis_icp_v2()
         sitepro_skip_public()
         sitepro_icp_v3()
+        sitepro_places_v1()
         return
     for s in SEEDS:
         cid = new_id()
@@ -862,6 +879,7 @@ def seed():
         if s["name"].lower() == "sitepro":
             icp["needs_approval"] = True
             icp.update(SITEPRO_V3)
+            icp["hiring_places"] = list(SITEPRO_PLACES)
             icp["titles"] = list(dict.fromkeys((icp.get("titles") or []) + SITEPRO_BUYER_TITLES))
             icp["industries"] = list(dict.fromkeys((icp.get("industries") or []) + SITEPRO_BUYER_INDUSTRIES))
         if s["name"].lower() == "skyrelis":
@@ -876,7 +894,7 @@ def seed():
         data["contacted"][cid] = []
         data["runs"][cid] = []
     data["loose_v"] = 1
-    data["sitepro_icp_v2"] = data["ph_icp_v2"] = data["sitepro_approval_v1"] = data["skyrelis_icp_v2"] = data["sitepro_public_v1"] = data["sitepro_icp_v3"] = 1
+    data["sitepro_icp_v2"] = data["ph_icp_v2"] = data["sitepro_approval_v1"] = data["skyrelis_icp_v2"] = data["sitepro_public_v1"] = data["sitepro_icp_v3"] = data["sitepro_places_v1"] = 1
     save()
 
 
@@ -1363,6 +1381,57 @@ def keep_source_map(cid, icp):
         save()
 
 
+def hiring_until_target(cid, icp, log, already_good=0):
+    """Hiring search that keeps going until it has enough good fits, like the podcast search: round 1 is the normal pull,
+    then deeper LinkedIn pulls, first country wide and then place by place, scoring as it goes. Stops at the target,
+    at the spend limit for job ads, or when two rounds in a row add almost nothing."""
+    want = target_for(icp, "hiring")
+    floor = float(icp.get("min_score") or 7)
+    leads_now = set(load()["leads"].get(cid, {}).keys())
+    idx = contacted_index(cid)
+    per_round_usd = float(icp.get("max_usd") or 2)
+    cap = float(os.environ.get("HIRING_MAX_USD", "6"))
+    seen, out = set(), []
+    good = already_good
+    places = lanes.hiring_places(icp)
+    plan = [{"free": True}, {"free": False, "per_search": 150, "locations": None}]
+    step = max(1, int(os.environ.get("HIRING_PLACES_PER_ROUND", "4")))
+    for i in range(0, len(places), step):
+        plan.append({"free": False, "per_search": 60, "locations": places[i:i + step]})
+    spent, dry = 0.0, 0
+    for n, p in enumerate(plan, 1):
+        if RUNS.get(cid, {}).get("stop"):
+            log("Hiring: stopped by you")
+            break
+        if n > 1 and spent >= cap:
+            log(f"Hiring: stopped at the job ad spend limit of about ${cap:g} for this run")
+            break
+        if n > 1:
+            where = "across the country" if not p["locations"] else "in " + ", ".join(x.split(",")[0] for x in p["locations"])
+            log(f"Hiring round {n}: {good} of {want} good fits so far, pulling up to {p['per_search']} more LinkedIn ads per role {where}")
+        got = lanes.run_hiring(icp, log) if p["free"] else lanes.run_hiring(icp, log, p["per_search"], p["locations"], free=False)
+        # Apify charges per ad pulled (about $1 per 1,000 on the default actor), never more than the round's ceiling
+        spent += min(per_round_usd, lanes.LAST_PAID_ADS[0] * float(os.environ.get("APIFY_USD_PER_AD", "0.001")))
+        new = [r for r in got if r["key"] not in seen]
+        seen.update(r["key"] for r in new)
+        out += new
+        fresh = [r for r in new if r["key"] not in leads_now and not is_contacted(r, idx) and "score" not in r]
+        if fresh:
+            enrich.enrich(fresh, icp, log)
+        added = sum(1 for r in new if r["key"] not in leads_now and not is_contacted(r, idx) and r.get("score", 0) >= floor)
+        good += added
+        log(f"Hiring round {n}: {added} new good fits, {good} of {want} so far, about ${spent:.2f} on job ads")
+        if good >= want:
+            break
+        dry = dry + 1 if added < 2 else 0
+        if dry >= 2:
+            log("Hiring: two rounds in a row added almost no good fits, so the job ads for these roles have run dry")
+            break
+    if good < want:
+        log(f"Hiring: {good} of {want}. To find more, add hiring roles or places, or raise HIRING_MAX_USD in Render")
+    return out
+
+
 def find_until_target(cid, icp, people, log, run_id=None):
     """Score the podcast guests, then keep searching events round after round until enough new people
     score at or above the floor. Stops early only for a real reason, and says which."""
@@ -1477,7 +1546,7 @@ def do_run(cid, which, amount=None):
                 if pool_h:
                     log(f"Hiring: {len(pool_h)} companies waiting from earlier runs ({ready} already good fits). Pulling job ads for the rest")
                 log("Hiring: pulling job ads")
-                got_h = lanes.run_hiring(icp, log)
+                got_h = hiring_until_target(cid, icp, log, ready)
                 have = {r["key"] for r in got_h}
                 results += got_h + [r for r in pool_h if r["key"] not in have]
         data = load()

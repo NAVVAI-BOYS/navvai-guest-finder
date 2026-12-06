@@ -477,14 +477,16 @@ def apify_run(actor, body, token, log=None, max_minutes=None):
     return items if isinstance(items, list) else []
 
 
-def apify_jobs(keywords, countries, max_per_search=100, max_usd=2.0, log=None):
+def apify_jobs(keywords, countries, max_per_search=100, max_usd=2.0, log=None, locations=None):
+    """LinkedIn job ads through Apify (paid). locations: places to search instead of whole countries, such as
+    "Texas, United States", so a later round reaches ads a country wide search cut off."""
     token = os.environ.get("APIFY_TOKEN")
     if not token:
         return None
     actor = os.environ.get("APIFY_ACTOR", "om_kh~linkedin-jobs-scraper").replace("/", "~")
     body = {
         "keywords": keywords,
-        "locations": [COUNTRY_NAMES.get(c, c) for c in countries],
+        "locations": locations or [COUNTRY_NAMES.get(c, c) for c in countries],
         "datePosted": "pastWeek",
         "maxJobsPerSearch": int(max_per_search),
         "includeCompany": True,

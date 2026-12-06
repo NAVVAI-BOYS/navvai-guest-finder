@@ -64,6 +64,38 @@ def _hits(text, words):
     return [w for w in words if w and (" " + norm(w) + " ") in t]
 
 
+LEAD_WORDS = {"head", "director", "vp", "vice", "president", "lead", "chief", "svp", "evp", "avp", "leader"}
+ROLE_SAME = {"gen": "generation", "mgr": "manager", "dev": "development", "biz": "business", "eng": "engineer",
+             "engineering": "engineer", "engineers": "engineer", "sr": "senior", "partnership": "partnerships",
+             "bd": "business development", "bdr": "business development representative",
+             "sdr": "sales development representative", "ae": "account executive", "mktg": "marketing"}
+ROLE_SKIP = {"of", "and", "the", "for", "a", "an", "to", "in", "at", "senior", "junior", "sr", "associate", "global",
+             "regional", "national", "us", "na", "americas", "remote", "hybrid", "i", "ii", "iii", "iv"}
+
+
+def _role_words(text):
+    words = []
+    for w in norm(text).split():
+        w = ROLE_SAME.get(w, w)
+        for x in w.split():
+            if x in ROLE_SKIP:
+                continue
+            words.append("LEAD" if x in LEAD_WORDS else x.rstrip("s") if len(x) > 4 else x)
+    return set(words)
+
+
+def role_match(title, roles):
+    """A job title matches a hiring role when every word of the role is in the title, in any order, with titles that
+    mean the same treated alike: 'head of marketing' matches 'VP of Marketing' and 'Director, Marketing', and
+    'partnerships manager' matches 'Partnership Manager'. Exact wording used to drop about half of the paid ads."""
+    have = _role_words(title)
+    for r in roles:
+        need = _role_words(r)
+        if need and need <= have:
+            return True
+    return False
+
+
 def _within(date, days):
     if not date:
         return True
@@ -356,7 +388,12 @@ def _employees(v):
     return int(m.group(0).replace(",", "")) if m else None
 
 
-def run_hiring(icp, log):
+LAST_PAID_ADS = [0]  # LinkedIn ads pulled through Apify in the last hiring round, to estimate its cost
+
+
+def run_hiring(icp, log, per_search=None, locations=None, free=True):
+    """One round of the hiring search. Round 1 uses the free boards first and tops up from LinkedIn; later rounds
+    (per_search and locations set) go deeper on LinkedIn only, as the free boards would give the same ads again."""
     kws = icp.get("hiring_roles") or []
     countries = icp.get("countries") or ["us"]
     if not kws:
@@ -365,6 +402,22 @@ def run_hiring(icp, log):
     jobs = []
     used, failed = [], []
     want = int(icp.get("target_hiring") or 100)
+    LAST_PAID_ADS[0] = 0
+    if not free:
+        try:
+            got = sources.apify_jobs(kws, countries, per_search or 100, icp.get("max_usd") or 2, log, locations)
+            if got is not None:
+                jobs = got
+                LAST_PAID_ADS[0] = len(got)
+                used.append(f"LinkedIn via Apify ({len(got)})")
+        except sources.SourceError as e:
+            log(f"Apify failed: {e}")
+            alerts.check("Apify", e)
+            return []
+        if not used:
+            return []
+        log("Job ads pulled: " + ", ".join(used))
+        return _hiring_leads(jobs, icp, kws, log)
     # free job boards first; LinkedIn through Apify (paid) only tops up what they could not cover
     try:
         got = sources.adzuna_jobs(kws, countries)
@@ -393,6 +446,7 @@ def run_hiring(icp, log):
             log(f"Topping up from LinkedIn via Apify (paid): up to {per_search} job ads for each of {len(kws)} roles, this can take a few minutes")
             got = sources.apify_jobs(kws, countries, per_search, icp.get("max_usd") or 2, log)
             if got is not None:
+                LAST_PAID_ADS[0] = len(got)
                 jobs = got + jobs  # LinkedIn first, its company details are the richest when the same job is listed twice
                 used.append(f"LinkedIn via Apify ({len(got)})")
         except sources.SourceError as e:
@@ -415,7 +469,20 @@ def run_hiring(icp, log):
             " or list companies to watch in the ICP")
         return []
     log("Job ads pulled: " + ", ".join(used))
+    return _hiring_leads(jobs, icp, kws, log)
 
+
+def hiring_places(icp):
+    """Places for the deeper hiring rounds: the client's own focus areas if set, else the main cities and states."""
+    out = []
+    for c in icp.get("countries") or ["us"]:
+        name = sources.COUNTRY_NAMES.get(c, c)
+        for pl in (icp.get("hiring_places") or []) or [p for p in PLACES.get(c, []) if p]:
+            out.append(f"{pl}, {name}")
+    return out
+
+
+def _hiring_leads(jobs, icp, kws, log):
     excludes = (icp.get("exclude") or []) + (icp.get("exclude_hiring") or [])
     min_emp = int(icp.get("min_employees") or 0)
     max_emp = int(icp.get("max_employees") or 0)
@@ -428,7 +495,7 @@ def run_hiring(icp, log):
         if _hits(j["company"] + " " + j["industry"], excludes):
             dropped["agency or excluded word"] += 1
             continue
-        if not _hits(j["title"], kws) and not any(norm(k) in norm(j["title"]) for k in kws):
+        if not _hits(j["title"], kws) and not role_match(j["title"], kws):
             dropped["role not matched"] += 1
             continue
         # company size is judged in the score, not used to drop companies before they are seen
