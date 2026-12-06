@@ -69,8 +69,18 @@ def save():
         if not DATA_FILE:
             return
         tmp = DATA_FILE + ".tmp"
+        # two jobs can run at once (a search and an email job), so the data can change while it is being written:
+        # take a snapshot first, and try again if it changed mid copy
+        for attempt in range(5):
+            try:
+                text = json.dumps(data)
+                break
+            except RuntimeError:
+                time.sleep(0.05)
+        else:
+            return
         with open(tmp, "w") as f:
-            json.dump(data, f)
+            f.write(text)
         os.replace(tmp, DATA_FILE)
 
 

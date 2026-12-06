@@ -735,8 +735,13 @@ function setRunning(on) {
   $("#stopBtn").style.display = on ? "" : "none"; $("#stopBtn").disabled = false; $("#stopBtn").textContent = "Stop";
   const lp = $("#livePill"); if (lp) lp.querySelector("b").textContent = on ? "Running" : "Live";
   $$("[data-run]").forEach(b => b.disabled = on);
+}
+// email jobs (find, write, rescore) have their own slot, so they can run while a search runs
+function setSide(on) {
+  S.sideOn = !!on;
   $("#findBtn").disabled = on; $("#sendBtn").disabled = on; $("#sendTestBtn").disabled = on; $("#writeBtn").disabled = on; $("#rescoreBtn").disabled = on;
 }
+function startSide(first) { setSide(true); $("#log").style.display = "block"; S.sideFirst = first; pollRun(); }
 $$("[data-run]").forEach(b => b.onclick = async () => {
   const lane = b.dataset.run;
   selectLane(lane);
@@ -757,9 +762,16 @@ function pollRun() {
     try {
       const r = await api(`/api/clients/${cid}/run`);
       if (cid !== S.cid) return;
-      $("#log").textContent = r.log.join("\n"); $("#log").scrollTop = 1e9;
-      if (r.running) pollRun(); else { setRunning(false); await loadState(true); loadLeads(); toast("Finished"); }
-    } catch (e) { setRunning(false); }
+      const wasRun = document.body.classList.contains("running"), wasSide = !!S.sideOn;
+      const parts = [];
+      if (r.running || wasRun) parts.push(r.log.join("\n"));
+      if (r.side_running || wasSide) parts.push("EMAILS\n" + ((r.side_log || []).join("\n") || S.sideFirst || ""));
+      $("#log").textContent = parts.join("\n\n") || r.log.join("\n"); $("#log").scrollTop = 1e9;
+      if (wasRun && !r.running) { setRunning(false); toast("Search finished"); }
+      if (wasSide && !r.side_running) { setSide(false); toast("Emails finished"); }
+      if ((wasRun && !r.running) || (wasSide && !r.side_running)) { await loadState(true); loadLeads(); }
+      if (r.running || r.side_running) pollRun();
+    } catch (e) { setRunning(false); setSide(false); }
   }, 1500);
 }
 
@@ -876,7 +888,7 @@ function renderLeads() {
     return `<div class="lead ${S.sel.has(l.key) ? "sel" : ""}" style="--i:${Math.min(li, 12)}">
       <input type="checkbox" data-key="${esc(l.key)}" ${S.sel.has(l.key) ? "checked" : ""} aria-label="Select">
       <div>
-        <div class="top"><span class="ltype ${leadType(l)[1]}">${leadType(l)[0]}</span>${l.replied ? `<span class="ltype t-rep">Replied</span>` : ""}${l.segment === "partner" ? `<span class="ltype t-ok">Potential partner</span>` : l.segment === "buyer" ? `<span class="ltype t-rep" title="A utility or operator: a possible customer, not a channel partner">Potential buyer</span>` : ""}${l.approval === "yes" ? `<span class="ltype t-ok">Client approved</span>` : l.approval === "no" ? `<span class="ltype t-std">Client said no</span>` : l.status === "awaiting" ? `<span class="ltype t-rep">Awaiting approval</span>` : ""}${(l.contacts || []).some(p => p.draft && p.draft.fallback && !p.draft.edited) ? `<span class="ltype t-std" title="The personal line could not be written, so this is the standard email. Tick it and press Write emails to try again">Standard email</span>` : ""}${top}</div>
+        <div class="top"><span class="ltype ${leadType(l)[1]}">${leadType(l)[0]}</span>${l.replied ? `<span class="ltype t-rep">Replied</span>` : ""}${l.role_mix === "both" ? `<span class="ltype t-ok" title="Hiring for content and pipeline roles at the same time">Content and pipeline</span>` : l.role_mix === "content" ? `<span class="ltype t-rep">Content hire</span>` : l.role_mix === "pipeline" ? `<span class="ltype t-spk">Pipeline hire</span>` : ""}${l.segment === "partner" ? `<span class="ltype t-ok">Potential partner</span>` : l.segment === "buyer" ? `<span class="ltype t-rep" title="A utility or operator: a possible customer, not a channel partner">Potential buyer</span>` : ""}${l.approval === "yes" ? `<span class="ltype t-ok">Client approved</span>` : l.approval === "no" ? `<span class="ltype t-std">Client said no</span>` : l.status === "awaiting" ? `<span class="ltype t-rep">Awaiting approval</span>` : ""}${(l.contacts || []).some(p => p.draft && p.draft.fallback && !p.draft.edited) ? `<span class="ltype t-std" title="The personal line could not be written, so this is the standard email. Tick it and press Write emails to try again">Standard email</span>` : ""}${top}</div>
         <div class="what">${l.what_they_do ? esc(l.what_they_do) : `<span class="mut">No description found on their website.</span>`}</div>
         <div class="facts">${facts}</div>
         <div class="because">${because}</div>
@@ -938,19 +950,19 @@ $("#findBtn").onclick = async () => {
   if (!S.sources.emails) return toast("Add ANYMAILFINDER_API_KEY in Render to find emails here, or use Export CSV");
   try {
     await api(`/api/clients/${S.cid}/find-emails`, {method: "POST", json: {lane: S.lane, keys: [...S.sel]}});
-    S.sel = new Set(); startPoll("Finding emails");
+    S.sel = new Set(); startSide("Finding emails");
   } catch (e) { toast(e.message); }
 };
 $("#rescoreBtn").onclick = async () => {
   try {
     await api(`/api/clients/${S.cid}/rescore`, {method: "POST", json: {lane: S.lane, keys: [...S.sel]}});
-    S.sel = new Set(); startPoll("Rescoring");
+    S.sel = new Set(); startSide("Rescoring");
   } catch (e) { toast(e.message); }
 };
 $("#writeBtn").onclick = async () => {
   try {
     await api(`/api/clients/${S.cid}/write-emails`, {method: "POST", json: {lane: S.lane, keys: [...S.sel]}});
-    S.sel = new Set(); startPoll("Writing emails");
+    S.sel = new Set(); startSide("Writing emails");
   } catch (e) { toast(e.message); }
 };
 $("#sendTestBtn").onclick = async () => {
@@ -1160,7 +1172,9 @@ function refresh() {
   S.sel = new Set(); loadLeads();
   if (S.view !== "leads") showView(S.view);
   $("#upResult").innerHTML = ""; $("#log").style.display = "none";
+  setSide(false);
   if (client() && client().running) startPoll("Working");
+  if (client() && client().side_running) startSide("Working on emails");
 }
 
 async function boot() {

@@ -482,6 +482,21 @@ def hiring_places(icp):
     return out
 
 
+def role_mix(titles, icp):
+    """For clients that split hiring roles into tiers (Navvai): is this company hiring for pipeline roles, content roles,
+    or both at once. Both is the strongest sign, as the podcast does both jobs."""
+    tiers = icp.get("role_tiers") or {}
+    if not tiers:
+        return ""
+    has = {k for k, roles in tiers.items() if any(role_match(t, roles) or _hits(t, roles) for t in titles)}
+    if {"content", "pipeline"} <= has:
+        return "both"
+    return next(iter(has), "")
+
+
+MIX_RANK = {"both": 3, "pipeline": 2, "content": 1, "": 2}
+
+
 def _hiring_leads(jobs, icp, kws, log):
     excludes = (icp.get("exclude") or []) + (icp.get("exclude_hiring") or [])
     min_emp = int(icp.get("min_employees") or 0)
@@ -534,6 +549,7 @@ def _hiring_leads(jobs, icp, kws, log):
             "hiring_for": top["title"],
             "open_roles": len(c["jobs"]),
             "invite": ["ceo", area] if area != "ceo" else ["ceo"],
+            "role_mix": role_mix([x["title"] for x in c["jobs"]], icp),
             "last_seen": top["date"] or "",
             "evidence": [{"label": f"{x['title']} ({x['location'] or 'location not given'}, {x['source']})",
                           "url": x["url"], "date": x["date"]} for x in c["jobs"][:6]],

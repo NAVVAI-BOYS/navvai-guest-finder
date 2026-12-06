@@ -30,7 +30,16 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
 ADMIN_KEY = os.environ.get("ADMIN_KEY", "")
 FREE_MAIL = {"gmail.com", "googlemail.com", "yahoo.com", "hotmail.com", "outlook.com", "icloud.com", "aol.com", "live.com", "me.com", "proton.me", "protonmail.com"}
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[a-z]{2,}$", re.I)
-RUNS = {}  # client_id -> {"running": bool, "log": [...], "started": str}
+RUNS = {}  # client_id -> {"running": bool, "log": [...], "started": str}; side(client_id) for email jobs
+
+
+def side(cid):
+    """The slot for email jobs (find, write, rescore), so they can run while a search runs for the same client."""
+    return cid + "~side"
+
+
+def side_busy(cid):
+    return RUNS.get(side(cid), {}).get("running")
 LANES = ("podcast", "hiring")  # the podcast lane holds podcast guests and event speakers
 PERSON_LANES = ("podcast", "speakers")  # one named person per lead; hiring leads are companies
 
@@ -156,7 +165,9 @@ SEEDS = [
                            "logistics technology", "healthtech leadership", "fintech founders"],
         "hiring_roles": ["head of marketing", "demand generation", "head of partnerships", "partnerships manager",
                          "content marketing manager", "podcast producer", "field marketing", "head of growth",
-                         "brand manager", "business development director"],
+                         "brand manager", "business development director", "head of content", "content director",
+                         "content strategist", "content lead", "social media manager", "video producer",
+                         "communications manager", "thought leadership", "editorial director"],
         "exclude": ["agency", "staffing", "recruitment", "m&a advisor", "mergers and acquisitions", "business broker"],
         "host_names": ["Darnel Green", "Joshua Miller", "Damarie Campbell"],
     }},
@@ -730,6 +741,42 @@ SITEPRO_PLACES = ["Texas", "New Mexico", "Oklahoma", "Colorado", "Kansas", "Ariz
                   "North Dakota", "Montana", "Nebraska"]
 
 
+NAVVAI_ROLE_TIERS = {
+    "content": ["content marketing manager", "podcast producer", "head of content", "content director", "content strategist",
+                "content lead", "social media manager", "video producer", "communications manager", "thought leadership",
+                "editorial director", "brand manager"],
+    "pipeline": ["head of marketing", "demand generation", "head of partnerships", "partnerships manager", "field marketing",
+                 "head of growth", "business development director"],
+}
+NAVVAI_CONTENT_ROLES = ["head of content", "content director", "content strategist", "content lead",
+                        "social media manager", "video producer", "communications manager", "thought leadership",
+                        "editorial director"]
+
+
+def navvai_content_roles_v1():
+    """Navvai sells content as well: companies hiring a content lead are a sign they want it done."""
+    data = load()
+    if data.get("navvai_content_roles_v1") == 1:
+        return
+    for c in data["clients"].values():
+        if c["name"].strip().lower() == "navvai":
+            c["icp"]["hiring_roles"] = list(dict.fromkeys((c["icp"].get("hiring_roles") or []) + NAVVAI_CONTENT_ROLES))
+    data["navvai_content_roles_v1"] = 1
+    save()
+
+
+def navvai_role_tiers_v1():
+    """Navvai: rank companies hiring for content and pipeline roles at once above the rest."""
+    data = load()
+    if data.get("navvai_role_tiers_v1") == 1:
+        return
+    for c in data["clients"].values():
+        if c["name"].strip().lower() == "navvai":
+            c["icp"]["role_tiers"] = copy.deepcopy(NAVVAI_ROLE_TIERS)
+    data["navvai_role_tiers_v1"] = 1
+    save()
+
+
 def sitepro_places_v1():
     """SitePro's deeper hiring rounds search its home states first."""
     data = load()
@@ -867,6 +914,8 @@ def seed():
         sitepro_skip_public()
         sitepro_icp_v3()
         sitepro_places_v1()
+        navvai_content_roles_v1()
+        navvai_role_tiers_v1()
         return
     for s in SEEDS:
         cid = new_id()
@@ -884,6 +933,8 @@ def seed():
             icp["industries"] = list(dict.fromkeys((icp.get("industries") or []) + SITEPRO_BUYER_INDUSTRIES))
         if s["name"].lower() == "skyrelis":
             icp.update(copy.deepcopy(SKYRELIS_ICP_V2))
+        if s["name"].lower() == "navvai":
+            icp["role_tiers"] = copy.deepcopy(NAVVAI_ROLE_TIERS)
         icp.update(INVITE_DEFAULTS.get(s["name"].lower(), {}))
         icp["invite_template"] = icp.get("invite_template") or DEFAULT_TEMPLATE
         icp["invite_template_hiring"] = icp.get("invite_template_hiring") or DEFAULT_HIRING_TEMPLATE
@@ -894,7 +945,7 @@ def seed():
         data["contacted"][cid] = []
         data["runs"][cid] = []
     data["loose_v"] = 1
-    data["sitepro_icp_v2"] = data["ph_icp_v2"] = data["sitepro_approval_v1"] = data["skyrelis_icp_v2"] = data["sitepro_public_v1"] = data["sitepro_icp_v3"] = data["sitepro_places_v1"] = 1
+    data["sitepro_icp_v2"] = data["ph_icp_v2"] = data["sitepro_approval_v1"] = data["skyrelis_icp_v2"] = data["sitepro_public_v1"] = data["sitepro_icp_v3"] = data["sitepro_places_v1"] = data["navvai_content_roles_v1"] = data["navvai_role_tiers_v1"] = 1
     save()
 
 
@@ -1115,7 +1166,7 @@ def public_client(c):
                           "test_campaign": inst.get("test_campaign", ""), "test_email": inst.get("test_email", ""),
                           "lead_test_campaign": inst.get("lead_test_campaign", "")},
             "counts": counts, "contacted": len(load()["contacted"].get(c["id"], [])),
-            "running": RUNS.get(c["id"], {}).get("running", False)}
+            "running": RUNS.get(c["id"], {}).get("running", False), "side_running": bool(side_busy(c["id"]))}
 
 
 def contacted_index(cid):
@@ -1381,13 +1432,15 @@ def keep_source_map(cid, icp):
         save()
 
 
-def hiring_until_target(cid, icp, log, already_good=0):
+def hiring_until_target(cid, icp, log, already_good=0, pool_keys=()):
     """Hiring search that keeps going until it has enough good fits, like the podcast search: round 1 is the normal pull,
     then deeper LinkedIn pulls, first country wide and then place by place, scoring as it goes. Stops at the target,
     at the spend limit for job ads, or when two rounds in a row add almost nothing."""
     want = target_for(icp, "hiring")
     floor = float(icp.get("min_score") or 7)
-    leads_now = set(load()["leads"].get(cid, {}).keys())
+    # companies waiting in the pool are already counted in already_good, so a new pull that finds them again
+    # must not count them twice (that made a run think it had 72 good fits when it had 56)
+    leads_now = set(load()["leads"].get(cid, {}).keys()) | set(pool_keys)
     idx = contacted_index(cid)
     per_round_usd = float(icp.get("max_usd") or 2)
     cap = float(os.environ.get("HIRING_MAX_USD", "6"))
@@ -1399,6 +1452,8 @@ def hiring_until_target(cid, icp, log, already_good=0):
     for i in range(0, len(places), step):
         plan.append({"free": False, "per_search": 60, "locations": places[i:i + step]})
     spent, dry = 0.0, 0
+    ads_total, good_from_ads = 0, 0
+    yield_per_ad = 0.0
     for n, p in enumerate(plan, 1):
         if RUNS.get(cid, {}).get("stop"):
             log("Hiring: stopped by you")
@@ -1406,6 +1461,13 @@ def hiring_until_target(cid, icp, log, already_good=0):
         if n > 1 and spent >= cap:
             log(f"Hiring: stopped at the job ad spend limit of about ${cap:g} for this run")
             break
+        if n > 1 and yield_per_ad:
+            # size the round to what is still needed, from how many good fits each ad gave so far, plus a margin:
+            # a fixed 150 per role pulled 1,458 ads and took 26 minutes when 41 more were needed
+            n_roles = max(1, len(icp.get("hiring_roles") or []))
+            n_where = len(p["locations"] or icp.get("countries") or ["us"])
+            ads = (want - good) / yield_per_ad * 1.4
+            p["per_search"] = int(min(p["per_search"], max(20, ads / (n_roles * n_where))))
         if n > 1:
             where = "across the country" if not p["locations"] else "in " + ", ".join(x.split(",")[0] for x in p["locations"])
             log(f"Hiring round {n}: {good} of {want} good fits so far, pulling up to {p['per_search']} more LinkedIn ads per role {where}")
@@ -1420,6 +1482,10 @@ def hiring_until_target(cid, icp, log, already_good=0):
             enrich.enrich(fresh, icp, log)
         added = sum(1 for r in new if r["key"] not in leads_now and not is_contacted(r, idx) and r.get("score", 0) >= floor)
         good += added
+        if lanes.LAST_PAID_ADS[0]:
+            ads_total += lanes.LAST_PAID_ADS[0]
+            good_from_ads += added
+            yield_per_ad = good_from_ads / ads_total if good_from_ads else 0.0
         log(f"Hiring round {n}: {added} new good fits, {good} of {want} so far, about ${spent:.2f} on job ads")
         if good >= want:
             break
@@ -1485,8 +1551,8 @@ def find_until_target(cid, icp, people, log, run_id=None):
 
 def do_run(cid, which, amount=None):
     """amount: one number for every lane, or {"podcast": n, "hiring": n}"""
-    RUNS[cid] = {"running": True, "log": [], "started": now()}
     run_id = new_id()
+    RUNS[cid] = {"running": True, "log": [], "started": now(), "run_id": run_id}
     log_lines = RUNS[cid]["log"]
 
     last_keep = [0.0]
@@ -1546,7 +1612,7 @@ def do_run(cid, which, amount=None):
                 if pool_h:
                     log(f"Hiring: {len(pool_h)} companies waiting from earlier runs ({ready} already good fits). Pulling job ads for the rest")
                 log("Hiring: pulling job ads")
-                got_h = hiring_until_target(cid, icp, log, ready)
+                got_h = hiring_until_target(cid, icp, log, ready, {r["key"] for r in pool_h})
                 have = {r["key"] for r in got_h}
                 results += got_h + [r for r in pool_h if r["key"] not in have]
         data = load()
@@ -1584,8 +1650,10 @@ def do_run(cid, which, amount=None):
                 noun = {"podcast": ("person", "people"),
                         "hiring": ("company", "companies")}[lane][0 if n_b == 1 else 1]
                 log(f"{n_b} {noun} scored under {floor:g} out of 10 and {'was' if n_b == 1 else 'were'} left out")
+            # potential partners first (SitePro), then companies hiring for content and pipeline at once (Navvai), then score
             fresh = sorted([r for r in fresh if r.get("score", 0) >= floor], reverse=True,
-                           key=lambda r: (r.get("segment") == "partner", r["score"]))  # potential partners first, then buyers
+                           key=lambda r: (r.get("segment") == "partner", lanes.MIX_RANK.get(r.get("role_mix") or "", 2),
+                                          r["score"]))
             ordered += rest + fresh
         new_keys = []
         for r in ordered:
@@ -1603,6 +1671,15 @@ def do_run(cid, which, amount=None):
                 status = old["status"]
                 r["first_seen"] = old.get("first_seen", now())
                 r["notes"] = old.get("notes", "")
+                # keep what other jobs added (emails found, drafts, approvals) and update the same record in place,
+                # so an email job running alongside this search does not lose its work
+                for k, v in old.items():
+                    r.setdefault(k, v)
+                r["status"] = status
+                r["updated"] = now()
+                r.pop("run_id", None)
+                old.update(r)
+                continue
             else:
                 status = "contacted" if is_contacted(r, idx) else "new"
                 r["first_seen"] = now()
@@ -1642,6 +1719,12 @@ def do_run(cid, which, amount=None):
             nb_ = sum(1 for r in new_rows if r.get("segment") == "buyer")
             log(f"Of the new people: {np_} potential partners (listed first), {nb_} potential buyers such as utilities "
                 f"and operators, {len(new_rows) - np_ - nb_} not sure, check before approving")
+        if "hiring" in which:
+            new_rows = [leads[k] for k in new_keys if k in leads and leads[k]["lane"] == "hiring"]
+            if any(r.get("role_mix") for r in new_rows):
+                mix = {m: sum(1 for r in new_rows if r.get("role_mix") == m) for m in ("both", "pipeline", "content")}
+                log(f"Of the new companies: {mix['both']} hiring for content and pipeline (listed first), "
+                    f"{mix['pipeline']} pipeline only, {mix['content']} content only")
         log("Done. New: " + ", ".join(f"{new_count[l]} {names[l]}" for l in LANES if l in which))
     except Exception as e:  # noqa: BLE001
         log(f"Run stopped: {e}")
@@ -1793,7 +1876,9 @@ def run(cid):
 def run_status(cid):
     client_or_404(cid)
     r = RUNS.get(cid, {"running": False, "log": []})
-    return jsonify(running=r["running"], log=r["log"][-60:], history=load()["runs"].get(cid, [])[:10])
+    sd = RUNS.get(side(cid), {"running": False, "log": []})
+    return jsonify(running=r["running"], log=r["log"][-60:], side_running=sd["running"], side_log=sd["log"][-30:],
+                   history=load()["runs"].get(cid, [])[:10])
 
 
 def new_last_7_days(cid):
@@ -2053,6 +2138,8 @@ def why_line(l, icp, client_name=""):
     else:
         if l.get("hiring_for"):
             bits.append(f"Hiring for {l['hiring_for']}, a sign the area is growing")
+        if l.get("role_mix") == "both":
+            bits.append("Hiring for content and pipeline roles at the same time")
         if l.get("open_roles"):
             bits.append(f"{l['open_roles']} open {'role' if l['open_roles'] == 1 else 'roles'} right now")
     t = enrich.target_match(l, icp)
@@ -2070,7 +2157,8 @@ def approval_rows(cid, lane, keys):
         picked = [leads[k] for k in keys if k in leads and leads[k]["lane"] == lane]
     else:
         picked = [l for l in leads.values() if l["lane"] == lane and l["status"] == "new" and (l.get("score") or 0) >= floor]
-    picked.sort(key=lambda l: (l.get("segment") == "partner", l.get("score") or 0), reverse=True)
+    picked.sort(key=lambda l: (l.get("segment") == "partner", lanes.MIX_RANK.get(l.get("role_mix") or "", 2),
+                               l.get("score") or 0), reverse=True)
     return c, picked
 
 
@@ -2369,8 +2457,8 @@ def approval_on(cid):
 
 
 def do_find_emails(cid, lane, keys):
-    RUNS[cid] = {"running": True, "log": [], "started": now()}
-    lines = RUNS[cid]["log"]
+    RUNS[side(cid)] = {"running": True, "log": [], "started": now()}
+    lines = RUNS[side(cid)]["log"]
 
     def log(m):
         lines.append(f"{time.strftime('%H:%M:%S')} {m}")
@@ -2382,6 +2470,13 @@ def do_find_emails(cid, lane, keys):
             rows = [l for l in rows if l.get("approval") == "yes"]
             if held:
                 log(f"Left out {plural_s(len(held), 'lead')} the client has not approved yet, so no credits were used on them")
+        # people the search running right now saved part way are not final yet (it may swap them for better ones)
+        live = RUNS.get(cid, {}).get("run_id") if RUNS.get(cid, {}).get("running") else None
+        if live:
+            provisional = [l for l in rows if l.get("run_id") == live]
+            rows = [l for l in rows if l.get("run_id") != live]
+            if provisional:
+                log(f"Left out {plural_s(len(provisional), 'lead')} the search running now has not finalised yet")
         # never spend credits twice: a lead that already has an email, or was already sent, is left alone
         has = [l for l in rows if any(p.get("email") for p in l.get("contacts", [])) or l.get("status") == "contacted"]
         rows = [l for l in rows if l not in has]
@@ -2512,7 +2607,7 @@ def do_find_emails(cid, lane, keys):
     except Exception as e:  # noqa: BLE001
         log(f"Stopped: {e}")
     finally:
-        RUNS[cid]["running"] = False
+        RUNS[side(cid)]["running"] = False
 
 
 @app.post("/api/clients/<cid>/find-emails")
@@ -2520,8 +2615,8 @@ def find_emails(cid):
     client_or_404(cid)
     body = request.get_json(silent=True) or {}
     lane = body.get("lane", "podcast")
-    if RUNS.get(cid, {}).get("running"):
-        return jsonify(error="Something is already running for this client"), 409
+    if side_busy(cid):
+        return jsonify(error="Already finding or writing emails for this client. Wait for it to finish"), 409
     if not os.environ.get("ANYMAILFINDER_API_KEY") and not (lane in PERSON_LANES and os.environ.get("PROSPEO_API_KEY")
                                                              and os.environ.get("USE_PROSPEO", "0") == "1"):
         return jsonify(error="Add ANYMAILFINDER_API_KEY in Render to find emails here"), 400
@@ -2655,8 +2750,8 @@ def plural_s(n, word):
 
 
 def do_write_emails(cid, lane, keys):
-    RUNS[cid] = {"running": True, "log": [], "started": now()}
-    lines = RUNS[cid]["log"]
+    RUNS[side(cid)] = {"running": True, "log": [], "started": now()}
+    lines = RUNS[side(cid)]["log"]
 
     def log(m):
         lines.append(f"{time.strftime('%H:%M:%S')} {m}")
@@ -2666,7 +2761,7 @@ def do_write_emails(cid, lane, keys):
     except Exception as e:  # noqa: BLE001
         log(f"Stopped: {e}")
     finally:
-        RUNS[cid]["running"] = False
+        RUNS[side(cid)]["running"] = False
 
 
 def write_emails_into(cid, lane, keys, log):
@@ -2719,8 +2814,8 @@ def write_emails_into(cid, lane, keys, log):
 
 
 def do_rescore(cid, lane, keys):
-    RUNS[cid] = {"running": True, "log": [], "started": now()}
-    lines = RUNS[cid]["log"]
+    RUNS[side(cid)] = {"running": True, "log": [], "started": now()}
+    lines = RUNS[side(cid)]["log"]
 
     def log(m):
         lines.append(f"{time.strftime('%H:%M:%S')} {m}")
@@ -2743,7 +2838,7 @@ def do_rescore(cid, lane, keys):
     except Exception as e:  # noqa: BLE001
         log(f"Stopped: {e}")
     finally:
-        RUNS[cid]["running"] = False
+        RUNS[side(cid)]["running"] = False
 
 
 @app.post("/api/clients/<cid>/leads/reopen")
@@ -2779,8 +2874,8 @@ def reopen_leads(cid):
 def rescore(cid):
     client_or_404(cid)
     body = request.get_json(silent=True) or {}
-    if RUNS.get(cid, {}).get("running"):
-        return jsonify(error="Something is already running for this client"), 409
+    if side_busy(cid):
+        return jsonify(error="Already finding or writing emails for this client. Wait for it to finish"), 409
     threading.Thread(target=do_rescore, args=(cid, body.get("lane", "podcast"), body.get("keys") or []), daemon=True).start()
     return jsonify(started=True)
 
@@ -2789,8 +2884,8 @@ def rescore(cid):
 def write_emails(cid):
     c = client_or_404(cid)
     body = request.get_json(silent=True) or {}
-    if RUNS.get(cid, {}).get("running"):
-        return jsonify(error="Something is already running for this client"), 409
+    if side_busy(cid):
+        return jsonify(error="Already finding or writing emails for this client. Wait for it to finish"), 409
     if not os.environ.get("ANTHROPIC_API_KEY"):
         return jsonify(error="Add ANTHROPIC_API_KEY in Render to write emails"), 400
     if not c["icp"].get("invite_show") or not c["icp"].get("invite_sender"):
