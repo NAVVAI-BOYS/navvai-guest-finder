@@ -295,6 +295,7 @@ def claude_source_map(icp_summary, topics, titles, countries):
         "that exist: niche industry podcasts they are guests on, the conferences, trade shows, association meetings, "
         "regional chapter events and user conferences they speak at, the trade magazines and industry sites they write "
         "bylined articles for, and the LinkedIn hashtags they post under. Prefer niche and regional over famous. "
+        "Names only: no descriptions, no reasons, no notes, nothing before or after the JSON. "
         'Return only JSON: {"podcasts": [up to 25 show names], "events": [up to 30 event names], '
         '"publications": [up to 20 {"name", "domain"}], "hashtags": [up to 15, without #], '
         '"phrases": [up to 15 short phrases these people use in posts]}')
@@ -306,7 +307,7 @@ def claude_source_map(icp_summary, topics, titles, countries):
                                 os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5"))):
         try:
             data = fetch_json("https://api.anthropic.com/v1/messages",
-                              data={"model": model, "max_tokens": 4000, "messages": [{"role": "user", "content": prompt}]},
+                              data={"model": model, "max_tokens": 8000, "messages": [{"role": "user", "content": prompt}]},
                               headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=180)
         except SourceError as e:
             why.append(f"{model}: {str(e)[:100]}")

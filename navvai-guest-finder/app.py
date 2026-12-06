@@ -1518,6 +1518,7 @@ def do_run(cid, which, amount=None):
             fresh = sorted([r for r in fresh if r.get("score", 0) >= floor], reverse=True,
                            key=lambda r: (r.get("segment") == "partner", r["score"]))  # potential partners first, then buyers
             ordered += rest + fresh
+        new_keys = []
         for r in ordered:
             found[r["lane"]] += 1
             old = leads.get(r["key"])
@@ -1538,6 +1539,7 @@ def do_run(cid, which, amount=None):
                 r["first_seen"] = now()
                 if status == "new":
                     new_count[r["lane"]] += 1
+                    new_keys.append(r["key"])
             r["status"] = status
             r["updated"] = now()
             leads[r["key"]] = r
@@ -1565,6 +1567,12 @@ def do_run(cid, which, amount=None):
         for run_rec in data["runs"][cid][:1]:
             run_rec["target"] = target
         names = {"podcast": "podcast guests and speakers", "hiring": "hiring companies"}
+        if c["icp"].get("segments") and "podcast" in which:
+            new_rows = [leads[k] for k in new_keys if k in leads and leads[k]["lane"] == "podcast"]
+            np_ = sum(1 for r in new_rows if r.get("segment") == "partner")
+            nb_ = sum(1 for r in new_rows if r.get("segment") == "buyer")
+            log(f"Of the new people: {np_} potential partners (listed first), {nb_} potential buyers such as utilities "
+                f"and operators, {len(new_rows) - np_ - nb_} not sure, check before approving")
         log("Done. New: " + ", ".join(f"{new_count[l]} {names[l]}" for l in LANES if l in which))
     except Exception as e:  # noqa: BLE001
         log(f"Run stopped: {e}")
