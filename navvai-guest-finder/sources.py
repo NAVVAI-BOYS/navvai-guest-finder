@@ -5,6 +5,7 @@ Standard library only. FIXTURE_DIR (tests only) swaps every call for a recorded 
 import base64
 import html
 import hashlib
+import io
 import json
 import os
 import time
@@ -33,7 +34,8 @@ def _fixture(url):
     raise SourceError(f"no fixture for {url}")
 
 
-def fetch(url, data=None, headers=None, timeout=20):
+def fetch(url, data=None, headers=None, timeout=20, max_bytes=None):
+    """max_bytes: stop reading after this much, so one huge feed or page cannot fill the server's memory."""
     if FIXTURE_DIR:
         return _fixture(url)
     h = {"User-Agent": UA}
@@ -45,7 +47,7 @@ def fetch(url, data=None, headers=None, timeout=20):
     req = urllib.request.Request(url, data=body, headers=h, method="POST" if body else "GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.read()
+            return r.read(max_bytes) if max_bytes else r.read()
     except urllib.error.HTTPError as e:
         try:
             detail = e.read().decode("utf-8", "replace")[:200]
@@ -109,37 +111,48 @@ def clean_html(s):
     return " ".join(s.split())
 
 
+FEED_MAX_BYTES = int(os.environ.get("FEED_MAX_BYTES", str(3 * 1024 * 1024)))
+
+
 def read_feed(feed_url, max_items=60):
-    raw = fetch(feed_url, timeout=25)
-    try:
-        root = ET.fromstring(raw)
-    except ET.ParseError as e:
-        raise SourceError(f"bad feed {feed_url}: {e}") from e
+    """The newest episodes of a feed. Read as a stream and cut off after max_items or 3 MB, because some feeds
+    run to tens of megabytes and parsing them whole is what filled the server's memory."""
+    raw = fetch(feed_url, timeout=25, max_bytes=FEED_MAX_BYTES)
     items = []
-    for it in root.iter("item"):
-        title = (it.findtext("title") or "").strip()
-        desc = it.findtext("description") or it.findtext("{http://www.itunes.com/dtds/podcast-1.0.dtd}summary") or ""
-        pub = it.findtext("pubDate")
-        date = None
-        if pub:
-            try:
-                date = parsedate_to_datetime(pub).strftime("%Y-%m-%d")
-            except Exception:  # noqa: BLE001
-                date = None
-        link = it.findtext("link") or ""
-        if not link:
-            enc = it.find("enclosure")
-            link = enc.get("url", "") if enc is not None else ""
-        links = re.findall(r"https?://[^\s\"'<>)]+", desc)
-        guests = []
-        for pe in it.findall("{https://podcastindex.org/namespace/1.0}person"):
-            role = (pe.get("role") or "host").lower()
-            if role == "guest" and (pe.text or "").strip():
-                guests.append({"name": pe.text.strip(), "href": pe.get("href", "")})
-        items.append({"title": title, "desc": clean_html(desc)[:700], "date": date, "link": link, "links": links[:25],
-                      "tagged_guests": guests})
-        if len(items) >= max_items:
-            break
+    pi = "{https://podcastindex.org/namespace/1.0}person"
+    try:
+        for _ev, it in ET.iterparse(io.BytesIO(raw), events=("end",)):
+            if it.tag != "item":
+                continue
+            title = (it.findtext("title") or "").strip()
+            desc = it.findtext("description") or it.findtext("{http://www.itunes.com/dtds/podcast-1.0.dtd}summary") or ""
+            pub = it.findtext("pubDate")
+            date = None
+            if pub:
+                try:
+                    date = parsedate_to_datetime(pub).strftime("%Y-%m-%d")
+                except Exception:  # noqa: BLE001
+                    date = None
+            link = it.findtext("link") or ""
+            if not link:
+                enc = it.find("enclosure")
+                link = enc.get("url", "") if enc is not None else ""
+            links = re.findall(r"https?://[^\s\"'<>)]+", desc)
+            guests = []
+            for pe in it.findall(pi):
+                role = (pe.get("role") or "host").lower()
+                if role == "guest" and (pe.text or "").strip():
+                    guests.append({"name": pe.text.strip(), "href": pe.get("href", "")})
+            items.append({"title": title, "desc": clean_html(desc)[:700], "date": date, "link": link, "links": links[:12],
+                          "tagged_guests": guests})
+            it.clear()
+            if len(items) >= max_items:
+                break
+    except ET.ParseError as e:
+        if not items:
+            raise SourceError(f"bad feed {feed_url}: {e}") from e
+        # cut off part way through a big feed: keep the episodes read so far
+    del raw
     return items
 
 
@@ -955,16 +968,16 @@ def page_text(url):
     """Plain text of any web page, for checking a speaker's name is really on it. Kept briefly so a page is fetched once."""
     if url in _PAGE_CACHE:
         return _PAGE_CACHE[url]
-    if len(_PAGE_CACHE) > 400:
+    if len(_PAGE_CACHE) > 150:
         _PAGE_CACHE.clear()
     _PAGE_CACHE[url] = _page_text(url)
     return _PAGE_CACHE[url]
 
 
 def _page_text(url):
-    raw = fetch(url, timeout=15).decode("utf-8", "replace")
+    raw = fetch(url, timeout=15, max_bytes=2 * 1024 * 1024).decode("utf-8", "replace")
     raw = re.sub(r"(?is)<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", raw)
-    return clean_html(raw)
+    return clean_html(raw)[:60000]
 
 
 def claude_judge(icp_summary, titles, companies):

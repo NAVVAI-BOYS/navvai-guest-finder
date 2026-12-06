@@ -1307,9 +1307,18 @@ def do_run(cid, which, amount=None):
     run_id = new_id()
     log_lines = RUNS[cid]["log"]
 
+    last_keep = [0.0]
+
     def log(msg):
         log_lines.append(f"{time.strftime('%H:%M:%S')} {msg}")
         print(f"RUN {cid} {msg}", flush=True)
+        # keep the log so far about every 30 seconds, so a run cut short by a restart still leaves a trail
+        if time.time() - last_keep[0] > 30:
+            last_keep[0] = time.time()
+            try:
+                keep_full_log(cid, run_id, which, log_lines, partial=True)
+            except Exception:  # noqa: BLE001
+                pass
 
     found = {lane: 0 for lane in LANES}
     new_count = {lane: 0 for lane in LANES}
@@ -1338,6 +1347,8 @@ def do_run(cid, which, amount=None):
                     log(f"Podcast guests: {len(pool_p)} waiting from earlier runs ({ready} already good fits). Searching for the rest")
                 log("Podcast guests: searching shows")
                 people = lanes.run_podcast(icp, log, icp.get("host_names"))
+                import gc
+                gc.collect()  # the episode text read for this search is no longer needed
                 have = {p["key"] for p in people}
                 people += [r for r in pool_p if r["key"] not in have]
             results += find_until_target(cid, icp, people, log, run_id)
@@ -1423,6 +1434,7 @@ def do_run(cid, which, amount=None):
             if lane in which:
                 pool_put(cid, lane, [r for r in leftovers[lane] if r["key"] not in leads])
         c["last_run"] = now()
+        data["runs"][cid] = [x for x in data["runs"].get(cid, []) if x.get("run_id") != run_id]
         data["runs"].setdefault(cid, []).insert(0, {"date": now(), "lanes": which, "found": found, "new": new_count,
                                                     "log": log_lines[-40:], "run_id": run_id})
         data["runs"][cid] = data["runs"][cid][:30]
@@ -1499,17 +1511,35 @@ def run_summary(cid, which, new_count, log):
     log("Summary: " + "; ".join(parts) + ". AI reading and scoring add a few cents a person on top")
 
 
-def keep_full_log(cid, run_id, which, lines):
-    """Keep the whole log of the run, including stopped ones, for the run log link."""
+def keep_full_log(cid, run_id, which, lines, partial=False):
+    """Keep the whole log of the run, including stopped ones, for the run log link. partial: the run is still going."""
     data = load()
     runs = data["runs"].setdefault(cid, [])
     rec = next((x for x in runs if x.get("run_id") == run_id), None)
     if not rec:
         rec = {"date": now(), "lanes": which, "run_id": run_id, "stopped": True}
         runs.insert(0, rec)
+    rec["partial"] = bool(partial)
     rec["full_log"] = list(lines)[-600:]
     data["runs"][cid] = runs[:30]
     save()
+
+
+def mark_cut_short_runs():
+    """At start up: a run still marked as in progress was cut short by the restart (a deploy or a crash). Say so in its log."""
+    data = load()
+    changed = False
+    for runs in data.get("runs", {}).values():
+        for r in runs:
+            if r.get("partial"):
+                r["partial"] = False
+                r["stopped"] = True
+                r.setdefault("full_log", []).append(
+                    "The app restarted during this run (a deploy, or the server ran out of memory), so the run stopped here. "
+                    "Everyone scored 7+ up to the last save was kept. Run it again to carry on, the leftovers come back first")
+                changed = True
+    if changed:
+        save()
 
 
 def logs_token():
@@ -1533,7 +1563,8 @@ def run_logs(token):
     out = []
     for date, name, r in rows[:int(request.args.get("n", "6"))]:
         out.append(f"===== {name} | {date} | lanes {', '.join(r.get('lanes') or [])} | new {r.get('new', {})}"
-                   + (" | stopped" if r.get("stopped") else ""))
+                   + (" | still running" if r.get("partial") and RUNS.get(cid, {}).get("running")
+                      else " | stopped" if r.get("stopped") else ""))
         out += r.get("full_log") or r.get("log") or []
         out.append("")
     return Response("\n".join(out) or "No runs yet", mimetype="text/plain")
@@ -1661,6 +1692,8 @@ def balances_get():
     b = load().get("balances") or {}
     return jsonify(balances={k: v for k, v in b.items() if k != "checked"}, checked=b.get("checked", ""), low=LOW)
 
+
+mark_cut_short_runs()
 
 if os.environ.get("AUTO_RUNS", "1") == "1":
     threading.Thread(target=daily_loop, daemon=True).start()
