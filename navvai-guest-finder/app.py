@@ -48,7 +48,7 @@ PERSON_LANES = ("podcast", "speakers")  # one named person per lead; hiring lead
 BLANK_ICP = {
     "summary": "", "countries": ["us"], "industries": [], "titles": [], "podcast_topics": [], "hiring_roles": [],
     "exclude": [], "exclude_hiring": ["recruitment", "recruiting", "staffing", "talent solutions", "headhunter"],
-    "min_shows": 1, "lookback_days": 365, "max_shows": 300, "min_employees": 0, "max_employees": 0,
+    "min_shows": 1, "lookback_days": 1095, "max_shows": 300, "min_employees": 0, "max_employees": 0,
     "max_jobs_per_search": 100, "max_usd": 2, "host_names": [], "auto_daily": False, "weekly_goal_podcast": 500, "weekly_goal_hiring": 500, "max_search_usd": 8, "watch_companies": [],
     "target_podcast": 100, "target_hiring": 100, "min_score": 7, "event_topics": [], "target_companies": [],
     "event_months": 6, "needs_approval": False,
@@ -826,6 +826,33 @@ def sitepro_partners_only_v5():
     save()
 
 
+def sitepro_seed_v1():
+    """Diamond Maps, from Dustin's Top 100, said yes (D, 7 Dec 2026): the first company to find lookalikes of."""
+    data = load()
+    if data.get("sitepro_seed_v1") == 1:
+        return
+    for c in data["clients"].values():
+        if c["name"].strip().lower() == "sitepro":
+            seeds = list(c["icp"].get("lookalike_seeds") or [])
+            if not any("diamond maps" in s.lower() for s in seeds):
+                seeds.append("Diamond Maps (diamondmaps.com)")
+            c["icp"]["lookalike_seeds"] = seeds
+    data["sitepro_seed_v1"] = 1
+    save()
+
+
+def media_reach_v1():
+    """Look back three years for podcast guests on every client (D, 7 Dec 2026): someone on a show two years ago is
+    still a person who puts themselves out there."""
+    data = load()
+    if data.get("media_reach_v1") == 1:
+        return
+    for c in data["clients"].values():
+        c["icp"]["lookback_days"] = max(int(c["icp"].get("lookback_days") or 0), 1095)
+    data["media_reach_v1"] = 1
+    save()
+
+
 def sitepro_segments_v1():
     """Tag every SitePro lead found before the partner and buyer split, from what is already stored (no new reads)."""
     data = load()
@@ -981,6 +1008,8 @@ def seed():
         sitepro_segments_v1()
         sitepro_icp_v4()
         sitepro_partners_only_v5()
+        media_reach_v1()
+        sitepro_seed_v1()
         navvai_content_roles_v1()
         navvai_role_tiers_v1()
         return
@@ -1003,6 +1032,7 @@ def seed():
             icp["industries"] = [x for x in icp["industries"] if x not in SITEPRO_BUYER_INDUSTRIES or x == "produced water"]
             icp["skip_public_sector"] = True
             icp["partners_only"] = True
+            icp["lookalike_seeds"] = ["Diamond Maps (diamondmaps.com)"]
         if s["name"].lower() == "skyrelis":
             icp.update(copy.deepcopy(SKYRELIS_ICP_V2))
         if s["name"].lower() == "navvai":
@@ -1017,7 +1047,7 @@ def seed():
         data["contacted"][cid] = []
         data["runs"][cid] = []
     data["loose_v"] = 1
-    data["sitepro_icp_v2"] = data["ph_icp_v2"] = data["sitepro_approval_v1"] = data["skyrelis_icp_v2"] = data["sitepro_public_v1"] = data["sitepro_icp_v3"] = data["sitepro_places_v1"] = data["navvai_content_roles_v1"] = data["navvai_role_tiers_v1"] = data["sitepro_segments_v1"] = data["sitepro_icp_v4"] = data["sitepro_partners_only_v5"] = 1
+    data["sitepro_icp_v2"] = data["ph_icp_v2"] = data["sitepro_approval_v1"] = data["skyrelis_icp_v2"] = data["sitepro_public_v1"] = data["sitepro_icp_v3"] = data["sitepro_places_v1"] = data["navvai_content_roles_v1"] = data["navvai_role_tiers_v1"] = data["sitepro_segments_v1"] = data["sitepro_icp_v4"] = data["sitepro_partners_only_v5"] = data["media_reach_v1"] = data["sitepro_seed_v1"] = 1
     save()
 
 
@@ -1573,7 +1603,70 @@ def hiring_until_target(cid, icp, log, already_good=0, pool_keys=()):
 def counts_toward(r, icp):
     """Partner led clients (SitePro) count only potential partners toward the target, so a run keeps looking for
     partners instead of filling up on buyers. Buyers found on the way are still kept."""
-    return r.get("segment") == "partner" if icp.get("segments") and r.get("lane") == "podcast" else True
+    return r.get("segment") == "partner" if icp.get("segments") else True
+
+
+def add_seeds(cid, names):
+    """Companies the client said yes to (or that we picked as models): later companies runs and the AI fit check
+    look for more like them. Kept per client, newest last."""
+    with store._lock:
+        data = load()
+        c = data["clients"].get(cid)
+        if not c:
+            return
+        seeds = list(c["icp"].get("lookalike_seeds") or [])
+        low = {re.sub(r"\s*\([^)]*\)\s*$", "", s).strip().lower() for s in seeds}
+        for n in names:
+            if n and re.sub(r"\s*\([^)]*\)\s*$", "", n).strip().lower() not in low:
+                seeds.append(n)
+        c["icp"]["lookalike_seeds"] = seeds[-100:]
+        save()
+
+
+def companies_until_target(cid, icp, log, already_good=0, pool_keys=()):
+    """Companies lane: rounds of AI written Google searches over company websites, directories and exhibitor lists,
+    scoring each company against the ICP, until enough good fits, the round limit, or two dry rounds."""
+    want = target_for(icp, "hiring")
+    floor = float(icp.get("min_score") or 7)
+    data = load()
+    leads_now = data["leads"].get(cid, {})
+    idx = contacted_index(cid)
+    seen = {l.get("domain") for l in leads_now.values() if l.get("domain")} | {k[2:] for k in pool_keys if k.startswith("c:")}
+    used = list((data["clients"].get(cid, {}).get("icp") or {}).get("company_queries_used") or [])
+    good, dry, out = already_good, 0, []
+    rounds = int(os.environ.get("COMPANY_MAX_ROUNDS", "8"))
+    for n in range(1, rounds + 1):
+        if RUNS.get(cid, {}).get("stop"):
+            log("Companies: stopped by you")
+            break
+        log(f"Companies round {n}: {good} of {want} good fits so far")
+        got = lanes.run_companies(icp, log, used, seen)
+        seen.update(r["domain"] for r in got)
+        fresh = [r for r in got if not is_contacted(r, idx)]
+        if fresh:
+            enrich.enrich(fresh, icp, log)
+        added = sum(1 for r in fresh if r.get("score", 0) >= floor and counts_toward(r, icp))
+        out += fresh
+        good += added
+        log(f"Companies round {n}: {added} new good fits, {good} of {want} so far")
+        if good >= want:
+            break
+        dry = dry + 1 if added < 2 else 0
+        if dry >= 2:
+            log("Companies: two rounds in a row added almost no good fits, so stopping here")
+            break
+    with store._lock:
+        d2 = load()
+        c2 = d2["clients"].get(cid)
+        if c2:
+            c2["icp"]["company_queries_used"] = used[-400:]
+            # the good companies also feed the podcast search, so speakers at them are found and put first
+            names = [f"{r['company']} ({r['domain']})" for r in out if r.get("score", 0) >= floor and counts_toward(r, icp)]
+            c2["icp"]["found_companies"] = list(dict.fromkeys((c2["icp"].get("found_companies") or []) + names))[-600:]
+            save()
+    if good < want:
+        log(f"Companies: {good} of {want}. Run again later for more: each run writes new searches")
+    return out
 
 
 def find_until_target(cid, icp, people, log, run_id=None):
@@ -1627,7 +1720,7 @@ def find_until_target(cid, icp, people, log, run_id=None):
     return people
 
 
-def do_run(cid, which, amount=None):
+def do_run(cid, which, amount=None, like=None):
     """amount: one number for every lane, or {"podcast": n, "hiring": n}"""
     run_id = new_id()
     RUNS[cid] = {"running": True, "log": [], "started": now(), "run_id": run_id}
@@ -1653,10 +1746,16 @@ def do_run(cid, which, amount=None):
         icp = dict(c["icp"])
         if isinstance(amount, dict):
             for lane, n in amount.items():
-                icp[f"target_{lane}"] = n
+                icp[f"target_{'hiring' if lane == 'companies' else lane}"] = n
         elif amount:
             for lane in LANES:
                 icp[f"target_{lane}"] = amount
+        if like:
+            # "find lookalikes": search for companies like these first, and remember them as examples for later runs
+            icp["lookalike_of"] = like
+            add_seeds(cid, like)
+            log("Companies: looking for companies like " + ", ".join(re.sub(r"\s*\([^)]*\)\s*$", "", x) for x in like[:8])
+                + (f" and {len(like) - 8} more" if len(like) > 8 else ""))
         results = []
         start_leads = load()["leads"].get(cid, {})
         start_idx = contacted_index(cid)
@@ -1680,8 +1779,20 @@ def do_run(cid, which, amount=None):
             results += find_until_target(cid, icp, people, log, run_id)
             keep_source_map(cid, icp)
             RUNS[cid]["t_podcast"] = time.time()
+        if "companies" in which and not RUNS.get(cid, {}).get("stop"):
+            pool_h = [r for r in pooled["hiring"] if r.get("source") == "companies"]
+            ready = sum(1 for r in pool_h if r.get("score", 0) >= floor0 and counts_toward(r, icp))
+            if ready >= target_for(icp, "hiring"):
+                log(f"Companies: {ready} good fits are waiting from earlier runs, enough for this run")
+                results += pool_h
+            else:
+                if pool_h:
+                    log(f"Companies: {len(pool_h)} waiting from earlier runs ({ready} already good fits). Searching for the rest")
+                got_c = companies_until_target(cid, icp, log, ready, {r["key"] for r in pool_h})
+                have = {r["key"] for r in got_c}
+                results += got_c + [r for r in pool_h if r["key"] not in have]
         if "hiring" in which and not RUNS.get(cid, {}).get("stop"):
-            pool_h = pooled["hiring"]
+            pool_h = [r for r in pooled["hiring"] if r.get("source") != "companies"]
             ready = sum(1 for r in pool_h if r.get("score", 0) >= floor0)
             if ready >= target_for(icp, "hiring"):
                 log(f"Hiring: {ready} good fits are waiting from earlier runs, enough for this run, so no job ads were pulled")
@@ -1693,6 +1804,9 @@ def do_run(cid, which, amount=None):
                 got_h = hiring_until_target(cid, icp, log, ready, {r["key"] for r in pool_h})
                 have = {r["key"] for r in got_h}
                 results += got_h + [r for r in pool_h if r["key"] not in have]
+        comp_run = "companies" in which
+        if comp_run:
+            which = [w for w in which if w != "companies"] + ["hiring"]  # companies are kept in the hiring list
         data = load()
         leads = data["leads"].setdefault(cid, {})
         idx = contacted_index(cid)
@@ -1773,7 +1887,12 @@ def do_run(cid, which, amount=None):
             del leads[k]  # progress saves that the final pick replaced with better people
         for lane in LANES:
             if lane in which:
-                pool_put(cid, lane, [r for r in leftovers[lane] if r["key"] not in leads])
+                rows = [r for r in leftovers[lane] if r["key"] not in leads]
+                if lane == "hiring":
+                    # hiring and companies runs share this pool: keep what the other kind left waiting
+                    other = [r for r in pooled["hiring"] if (r.get("source") == "companies") != comp_run and r["key"] not in leads]
+                    rows += other
+                pool_put(cid, lane, rows)
         c["last_run"] = now()
         data["runs"][cid] = [x for x in data["runs"].get(cid, []) if x.get("run_id") != run_id]
         data["runs"].setdefault(cid, []).insert(0, {"date": now(), "lanes": which, "found": found, "new": new_count,
@@ -1781,7 +1900,8 @@ def do_run(cid, which, amount=None):
         data["runs"][cid] = data["runs"][cid][:30]
         save()
         for lane, label, more in (("podcast", "podcast guests and speakers", "add podcast or event topics, add countries or look back further"),
-                                  ("hiring", "hiring companies", "add hiring roles or countries")):
+                                  ("hiring", "companies in the ICP" if comp_run else "hiring companies",
+                                   "run again later, each run writes new searches" if comp_run else "add hiring roles or countries")):
             if lane not in which:
                 continue
             if new_count[lane] < target[lane]:
@@ -1791,9 +1911,9 @@ def do_run(cid, which, amount=None):
                     + (f" ({held_back[lane]} more kept waiting for the next run, at no extra cost)" if held_back[lane] else ""))
         for run_rec in data["runs"][cid][:1]:
             run_rec["target"] = target
-        names = {"podcast": "podcast guests and speakers", "hiring": "hiring companies"}
-        if c["icp"].get("segments") and "podcast" in which:
-            new_rows = [leads[k] for k in new_keys if k in leads and leads[k]["lane"] == "podcast"]
+        names = {"podcast": "podcast guests and speakers", "hiring": "companies"}
+        if c["icp"].get("segments"):
+            new_rows = [leads[k] for k in new_keys if k in leads]
             np_ = sum(1 for r in new_rows if r.get("segment") == "partner")
             nb_ = sum(1 for r in new_rows if r.get("segment") == "buyer")
             log(f"Of the new people: {np_} potential partners (listed first), {nb_} potential buyers such as utilities "
@@ -1932,7 +2052,9 @@ def logs_url():
 def run(cid):
     client_or_404(cid)
     which = (request.get_json(silent=True) or {}).get("lanes") or list(LANES)
-    which = [w for w in which if w in LANES]
+    which = [w for w in which if w in LANES or w == "companies"]
+    if "companies" in which and "hiring" in which:
+        return jsonify(error="Run hiring companies and companies in the ICP one at a time"), 400
     body = request.get_json(silent=True) or {}
     amount = body.get("amounts") or body.get("amount")
     if amount is not None:
@@ -1943,10 +2065,13 @@ def run(cid):
             vals = [0]
         if any(v not in AMOUNTS for v in vals):
             return jsonify(error="Pick 20, 50, 100, 250, 500 or 1000"), 400
-        amount = {k: int(v) for k, v in amount.items() if k in LANES} if isinstance(amount, dict) else int(amount)
+        amount = {k: int(v) for k, v in amount.items() if k in LANES or k == "companies"} if isinstance(amount, dict) else int(amount)
+    like = [str(x).strip() for x in (body.get("like") or []) if str(x).strip()][:40]
+    if like:
+        which = ["companies"]
     if RUNS.get(cid, {}).get("running"):
         return jsonify(error="A run is already going for this client"), 409
-    t = threading.Thread(target=do_run, args=(cid, which, amount), daemon=True)
+    t = threading.Thread(target=do_run, args=(cid, which, amount, like), daemon=True)
     t.start()
     return jsonify(started=True)
 
@@ -2203,6 +2328,10 @@ def why_line(l, icp, client_name=""):
         events = list(dict.fromkeys(e["label"].replace(" (page not checked)", "") for e in ev if e.get("kind") == "event"))
         spots = [e for e in ev if (e.get("label") or "").startswith("Guest spot")]
         posts = [e for e in ev if e.get("kind") in ("linkedin", "article")]
+        media = [e for e in ev if e.get("kind") == "media"]
+        if media:
+            bits.append("Featured in " + (media[0].get("label") or "videos, webinars or social posts").split(" | ")[0][:80]
+                        + (f" plus {len(media) - 1} more" if len(media) > 1 else ""))
         if shows:
             more = len(shows) - 2
             bits.append("Guest on " + " and ".join(shows[:2]) + (f" plus {more} more {'show' if more == 1 else 'shows'}" if more > 0 else ""))
@@ -2242,6 +2371,37 @@ def approval_rows(cid, lane, keys):
     return c, picked
 
 
+ROLE_WHY = {"ceo": "CEO: runs the company and can say yes to a partnership",
+            "sales": "Sales or partnerships lead: owns channel and partner deals",
+            "marketing": "Marketing lead: owns co-marketing and joint content like the show",
+            "operations": "Operations lead: knows their sites and kit day to day",
+            "engineering": "Engineering lead: owns product and integrations",
+            "it": "IT lead: owns systems and integrations", "finance": "Finance lead", "hr": "People lead"}
+
+
+def icp_reason(l):
+    """The AI's one line on why the company fits the ICP, without the score in brackets."""
+    for r in l.get("score_reasons") or []:
+        if r.get("label") in ("Fits as a partner", "Matches the ICP") and r.get("note"):
+            return re.sub(r"\s*\(AI: [^)]*\)\s*$", "", r["note"]).strip()
+    return ""
+
+
+def person_role_why(title):
+    t = (title or "").lower()
+    if re.search(r"\b(ceo|founder|owner|president|managing director|general manager|chief executive)\b", t):
+        return "Runs the company, so can decide on a partnership"
+    if re.search(r"partner|channel|alliance|business development|\bsales\b|revenue|commercial", t):
+        return "Owns partnerships, channel or sales, the team a partnership runs through"
+    if re.search(r"cto|technology|engineer|product|r&d|technical", t):
+        return "Owns product and technology, key for a technical partnership"
+    if re.search(r"marketing|cmo|brand|communications", t):
+        return "Runs marketing, the team behind co-marketing and joint content"
+    if re.search(r"operations|coo|field|service", t):
+        return "Runs operations, close to the sites and kit SitePro works with"
+    return "A senior person there who already speaks publicly, a warm way into the company"
+
+
 def build_approval_xlsx(c, lane, picked):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -2252,28 +2412,38 @@ def build_approval_xlsx(c, lane, picked):
     ws.title = "For approval"
     person = lane in PERSON_LANES
     head = (["Approve (Yes or No)", "Your notes", "Name", "Title", "Company", "Website", "Type", "Fit score out of 10",
-             "What the company does", "Why we want to reach out", "Proof 1", "Proof 2", "Proof 3", "Found on", "Ref"]
+             "What the company does", "Why the company fits", "Why this person", "Proof 1", "Proof 2", "Proof 3",
+             "Found on", "Ref"]
             if person else
-            ["Approve (Yes or No)", "Your notes", "Company", "Website", "Type", "Who we would invite", "Fit score out of 10",
-             "What the company does", "Why we want to reach out", "Proof 1", "Proof 2", "Proof 3", "Found on", "Ref"])
+            ["Approve (Yes or No)", "Your notes", "Company", "Website", "Type", "Who we would invite and why",
+             "Fit score out of 10", "What the company does", "Why the company fits", "Why we want to reach out",
+             "Speakers at this company", "Proof 1", "Proof 2", "Proof 3", "Found on", "Ref"])
     ws.append(head)
+    # people at each company who have been on a show, spoken or posted, so the client sees the warm way in
+    speakers = {}
+    for x in load()["leads"].get(c["id"], {}).values():
+        if x.get("lane") in PERSON_LANES and x.get("domain") and x.get("name"):
+            where = why_line(dict(x, company="", title=""), icp, "").rstrip(".")
+            speakers.setdefault(x["domain"], []).append(f"{x['name']}" + (f", {x['title']}" if x.get("title") else "")
+                                                        + (f" ({where})" if where else ""))
     for l in picked:
         links = [e.get("url", "") for e in (l.get("evidence") or []) if e.get("url")][:3]
         links += [""] * (3 - len(links))
         site = l.get("domain") or l.get("website") or ""
         found = (l.get("first_seen") or "")[:10]
         score = l.get("score")
-        common = [l.get("what_they_do", ""), why_line(l, icp, c["name"])] + links + [found, l["key"]]
+        fits = icp_reason(l) or l.get("what_they_do", "")
         kind = SEGMENT_LABEL.get(l.get("segment") or "", "") if icp.get("segments") else ""
+        sc = round(score, 1) if isinstance(score, (int, float)) else ""
         if person:
-            ws.append(["", "", l.get("name", ""), l.get("title", ""), l.get("company", ""), site, kind,
-                       round(score, 1) if isinstance(score, (int, float)) else ""] + common)
+            why_p = person_role_why(l.get("title")) + ". " + why_line(l, icp, c["name"])
+            ws.append(["", "", l.get("name", ""), l.get("title", ""), l.get("company", ""), site, kind, sc,
+                       l.get("what_they_do", ""), fits, why_p] + links + [found, l["key"]])
         else:
-            invite = ", ".join({"ceo": "CEO", "marketing": "Head of marketing", "sales": "Head of sales",
-                                "engineering": "Head of engineering", "it": "Head of IT", "finance": "Finance lead",
-                                "operations": "Head of operations", "hr": "Head of people"}.get(x, x) for x in l.get("invite", ["ceo"]))
-            ws.append(["", "", l.get("company", ""), site, kind, invite,
-                       round(score, 1) if isinstance(score, (int, float)) else ""] + common)
+            invite = "\n".join(ROLE_WHY.get(x, x) for x in l.get("invite", ["ceo"]))
+            spk = "\n".join(speakers.get(site, [])[:4])
+            ws.append(["", "", l.get("company", ""), site, kind, invite, sc, l.get("what_they_do", ""), fits,
+                       why_line(l, icp, c["name"]) or "Matches the ICP", spk] + links + [found, l["key"]])
     bold = Font(bold=True, color="FFFFFF")
     fill = PatternFill("solid", fgColor="16233B")
     for cell in ws[1]:
@@ -2281,8 +2451,8 @@ def build_approval_xlsx(c, lane, picked):
         cell.alignment = Alignment(wrap_text=True, vertical="center")
     ws.row_dimensions[1].height = 32
     yes_fill = PatternFill("solid", fgColor="FFF4D6")
-    widths = ([16, 28, 22, 26, 26, 22, 30, 10, 40, 60, 30, 30, 30, 12, 8] if person
-              else [16, 28, 28, 22, 30, 22, 10, 40, 60, 30, 30, 30, 12, 8])
+    widths = ([16, 28, 22, 26, 26, 22, 30, 10, 40, 45, 55, 30, 30, 30, 12, 8] if person
+              else [16, 28, 28, 22, 30, 45, 10, 40, 45, 45, 45, 30, 30, 30, 12, 8])
     for i, w in enumerate(widths):
         ws.column_dimensions[chr(65 + i)].width = w
     for row in ws.iter_rows(min_row=2):
@@ -2303,7 +2473,9 @@ def build_approval_xlsx(c, lane, picked):
     for line in [
         f"{c['name']}: people we would like to invite onto the show",
         "",
-        "1. Read each row. The column 'Why we want to reach out' says why they are on the list, and the proof links show where we found them.",
+        "1. Read each row. 'Why the company fits' says why the company matches what you are looking for. 'Why this person' "
+        "(or 'Who we would invite and why') says why we chose that person or role, and where they have appeared, such as "
+        "a podcast, event or video. The proof links show where we found them.",
         "2. In the first column choose Yes to approve or No to leave them out. Leave it blank if you are not sure yet.",
         "3. Add anything we should know in 'Your notes', for example an existing relationship or a better person to approach.",
         "4. Send the file back. Nobody on this list is contacted until you approve them, and anyone marked No is never contacted.",
@@ -2377,7 +2549,7 @@ def approval_upload(cid):
     data = load()
     leads = data["leads"].get(cid, {})
     out = {"approved": 0, "declined": 0, "undecided": 0, "notes": 0, "unknown": 0}
-    no_list = []
+    no_list, yes_cos = [], []
     for r in rows:
         key = (r.get("ref") or "").strip()
         l = leads.get(key)
@@ -2390,6 +2562,8 @@ def approval_upload(cid):
             l["client_notes"] = note
             out["notes"] += 1
         if ans in APPROVE_YES:
+            if l.get("company"):
+                yes_cos.append(f"{l['company']} ({l['domain']})" if l.get("domain") else l["company"])
             l["approval"] = "yes"
             if l["status"] in ("awaiting", "new", "exported", "skipped"):
                 l["status"] = "approved"
@@ -2404,6 +2578,8 @@ def approval_upload(cid):
             out["undecided"] += 1
         l["approval_answered"] = now()
     save()
+    if yes_cos:
+        add_seeds(cid, list(dict.fromkeys(yes_cos)))  # what they approve teaches the next companies run
     if no_list:
         # the client said no: they are never found or contacted again
         add_contacted(cid, no_list, f"{c['name']} said no on the approval sheet")
@@ -2723,7 +2899,12 @@ def invite_facts(c, l, p):
     first, _ = split_name(p.get("name", "") or l.get("name", ""))
     ev = l.get("evidence") or []
     avoid = ""
-    if l["lane"] == "hiring":
+    if l.get("source") == "companies":
+        # found on a list or directory: the hook is their own experience and what their company does
+        found = "; ".join(x for x in (l.get("industry"), l.get("hq") and f"based in {l.get('hq')}") if x)
+        avoid = ("directories, member or exhibitor lists, searches, or how we found them. Lead with their own experience "
+                 "and what their company does")
+    elif l["lane"] == "hiring":
         # we found them through a job ad, but the email must never say so: the hook is the company and their role
         found = "; ".join(x for x in (l.get("industry"), l.get("hq") and f"based in {l.get('hq')}") if x)
         theme = hiring_theme(l.get("hiring_for", ""))

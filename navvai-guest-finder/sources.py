@@ -341,6 +341,8 @@ PRESENCE_ASK = {
     "guest": "the person who appeared as a guest (on a podcast, show or interview)",
     "linkedin": "the person who wrote the LinkedIn post or article",
     "article": "the author of the article, column or blog post",
+    "media": ("the person featured (speaking in the video, webinar, interview, panel, short, TikTok, Instagram or "
+              "LinkedIn post, or quoted in the press piece)"),
 }
 
 
@@ -404,10 +406,11 @@ def find_presence(kind, query, icp_summary="", pages=3, skip_urls=None):
     if hits is None:
         return None, 0
     skip = skip_urls if skip_urls is not None else set()
-    hits = [h for h in hits if h["link"] not in skip and not any(j in h["link"] for j in PRESENCE_SKIP)]
+    blocked = PRESENCE_SKIP if kind != "media" else tuple(x for x in PRESENCE_SKIP if x not in ("instagram.com", "x.com", "twitter.com"))
+    hits = [h for h in hits if h["link"] not in skip and not any(j in h["link"] for j in blocked)]
     skip.update(h["link"] for h in hits)
     cost = 0.001
-    if kind in ("guest", "linkedin"):
+    if kind in ("guest", "linkedin", "media"):
         rows = claude_people_from_snippets(hits, kind, icp_summary)
         return (rows if rows is not None else None), cost + 0.003
     picks = [h for h in hits if "linkedin.com" not in h["link"] and "youtube.com" not in h["link"]][:pages]
@@ -1283,3 +1286,87 @@ def balances():
         except Exception:  # noqa: BLE001
             pass
     return out
+
+
+# ------------------------------------------------------------ companies lane: find companies in the ICP from lists
+
+def claude_company_queries(icp_summary, examples, places, avoid, n=30, like=None):
+    """Google searches that turn up companies in the ICP: their own websites, and pages that list many of them
+    (directories, member lists, exhibitor lists, integrator programmes). Cheap AI call, returns a list of strings."""
+    ex = "; ".join(re.sub(r"\s*\([^)]*\)\s*$", "", x).strip() for x in (examples or [])[:40])
+    likes = "; ".join(re.sub(r"\s*\([^)]*\)\s*$", "", x).strip() for x in (like or [])[:20])
+    prompt = (f"We need to find many companies that match this ideal profile:\n{icp_summary[:1800]}\n"
+              + (f"MOST OF ALL find companies like these, which said yes to working with the client: {likes}. Work out "
+                 "what they have in common (what they make or do, size, market, region) and search for more of exactly that.\n"
+                 if likes else "")
+              + (f"Examples of ideal companies: {ex}\n" if ex else "")
+              + (f"Places to cover: {', '.join(places[:30])}\n" if places else "")
+              + f"Write {n} Google searches, each 3 to 9 words, that would return either the websites of such companies or "
+              "pages listing many of them: association member directories, certified integrator or partner programme "
+              "directories, distributor and rep lists, trade show exhibitor lists, 'top companies' lists. Mix company "
+              "types and places so each search finds different companies. No quotes needed. "
+              + (f"Do not repeat these: {'; '.join(avoid[-80:])}. " if avoid else "")
+              + "Return only a JSON array of strings.")
+    got = _claude_json(prompt, max_tokens=2500)
+    return [str(x).strip() for x in (got or []) if isinstance(x, str) and len(str(x).strip()) > 5][:n]
+
+
+def claude_companies_from_results(results, icp_summary):
+    """One cheap AI read of Google results: which are a single company's own site that could fit, and which are
+    pages listing many companies. Returns [{"i", "kind": "company"|"list", "company"}]."""
+    if not results:
+        return []
+    lines = "\n".join(f"[{i}] {r['title']} | {r['link']} | {r['snippet'][:200]}" for i, r in enumerate(results))
+    prompt = ("These are Google results. We want companies matching this profile: " + icp_summary[:900] + "\n"
+              "For each result, say kind \"company\" if it is the own website of one company that could match (give its name), "
+              "kind \"list\" if the page lists many companies that could match (a directory, member list, exhibitor list, "
+              "partner programme or ranking), or leave it out (news, jobs, social media, marketplaces, very large corporations). "
+              'Return only a JSON array of {"i","kind","company"}.\n\n' + lines)
+    got = _claude_json(prompt, max_tokens=3000)
+    out = []
+    for g in got or []:
+        if not isinstance(g, dict):
+            continue
+        try:
+            i = int(g.get("i"))
+            results[i]
+        except (TypeError, ValueError, IndexError):
+            continue
+        k = str(g.get("kind", "")).lower()
+        if k in ("company", "list"):
+            out.append({"i": i, "kind": k, "company": str(g.get("company") or "").strip()})
+    return out
+
+
+def claude_companies_from_page(text, url, icp_summary):
+    """Companies listed on a directory or exhibitor page, with their website where the page gives it."""
+    if not text:
+        return []
+    prompt = (f"This is the text of a page listing companies ({url}). List the companies on it that could match this profile: "
+              f"{icp_summary[:700]}\nGive each company's own website if the page shows it, else an empty string. Leave out the "
+              "page's own organisation, sponsors that are very large corporations, and anything not a company. "
+              'Return only a JSON array of {"company","website"}, at most 80.\n\n' + text[:20000])
+    got = _claude_json(prompt, max_tokens=4000, timeout=120)
+    return [{"company": str(g.get("company") or "").strip(), "website": str(g.get("website") or "").strip()}
+            for g in got or [] if isinstance(g, dict) and g.get("company")]
+
+
+def serper_find_website(company):
+    """The likely own website of a company, from one cheap Google search on its name."""
+    try:
+        res = serper_search(f"{company} official site", 5) or []
+    except SourceError:
+        return ""
+    for r in res:
+        d = r["link"].split("/")[2].lower().replace("www.", "")
+        if not any(b in d for b in NOT_COMPANY_SITES):
+            return d
+    return ""
+
+
+NOT_COMPANY_SITES = ("linkedin.", "facebook.", "twitter.", "x.com", "youtube.", "instagram.", "wikipedia.", "yelp.",
+                     "indeed.", "glassdoor.", "zoominfo.", "crunchbase.", "bloomberg.", "bbb.org", "mapquest.", "yellowpages.",
+                     "manta.com", "dnb.com", "thomasnet.", "reddit.", "amazon.", "google.", "apple.com", "medium.com",
+                     "prnewswire.", "businesswire.", "globenewswire.", "ziprecruiter.", "rocketreach.", "apollo.io",
+                     "signalhire.", "craft.co", "owler.", "cbinsights.", "pitchbook.", "g2.com", "capterra.", "clutch.co",
+                     "eventbrite.", "spokeo.", "opencorporates.", "bizapedia.")

@@ -137,7 +137,7 @@ def source_map(icp, log):
 
 def run_podcast(icp, log, host_names=None):
     host_names = {norm(h) for h in (host_names or [])}
-    lookback = int(icp.get("lookback_days") or 365)
+    lookback = int(icp.get("lookback_days") or 1095)
     min_shows = int(icp.get("min_shows") or 1)
     want = int(icp.get("target_podcast") or 100)
     per_term = max(100, min(200, want * 2))  # Apple returns up to 200 shows a search
@@ -210,7 +210,9 @@ def run_podcast(icp, log, host_names=None):
                     yt_left = 0
     # people at the client's target companies who have been on any podcast, found by name across every show
     by_company = []
-    for t in (icp.get("target_companies") or [])[: int(os.environ.get("TARGET_PERSON_SEARCHES", "120"))]:
+    # the client's own list first, then good fits found by the companies lane, so speakers at those are found too
+    named = list(dict.fromkeys((icp.get("target_companies") or []) + (icp.get("found_companies") or [])[::-1]))
+    for t in named[: int(os.environ.get("TARGET_PERSON_SEARCHES", "300"))]:
         name = re.sub(r"\s*\([^)]*\)\s*$", "", t).strip()
         if len(name) < 4:
             continue
@@ -223,7 +225,7 @@ def run_podcast(icp, log, host_names=None):
             break
         by_company += got
     if by_company:
-        log(f"{len(by_company)} episodes name one of the {len(icp.get('target_companies') or [])} target companies")
+        log(f"{len(by_company)} episodes name one of the {len(named)} target and found companies")
     log(f"Found {len(shows)} shows across {len(topics) + len(extra)} search terms"
         + (f" ({pi_count} extra from Podcast Index)" if pi_count else "")
         + (f", plus {len(yt_eps)} YouTube episodes" if yt_eps else "")
@@ -631,8 +633,16 @@ class SpeakerSearch:
         topics = (icp.get("podcast_topics") or [])[:8]
         named = [("event", ev, "", "", f'"{ev}" speakers {year}') for ev in smap.get("events") or []]
         named += [("event", ev, "", "", f'"{ev}" {year} agenda speakers') for ev in (smap.get("events") or [])[:10]]
-        targets = [re.sub(r"\s*\([^)]*\)\s*$", "", t).strip() for t in icp.get("target_companies") or []]
-        guests = [("guest", f'"{t}" podcast', f'"{t}" podcast OR interview OR webinar') for t in targets if len(t) > 3]
+        # the client's list plus companies the companies lane found: anyone at them who shows up anywhere in media
+        targets = [re.sub(r"\s*\([^)]*\)\s*$", "", t).strip()
+                   for t in list(dict.fromkeys((icp.get("target_companies") or []) + (icp.get("found_companies") or [])[::-1]))]
+        targets = [t for t in targets if len(t) > 3][:int(os.environ.get("MEDIA_COMPANIES", "250"))]
+        guests = [("guest", f'"{t}" podcast', f'"{t}" podcast OR interview OR webinar') for t in targets]
+        media = []
+        for t in targets:
+            media.append(("media", f'"{t}" video', f'"{t}" webinar OR video OR panel OR "fireside chat" OR keynote'))
+            media.append(("media", f'"{t}" social', f'"{t}" site:youtube.com OR site:tiktok.com OR site:instagram.com'))
+            media.append(("linkedin", f'"{t}" LinkedIn', f'site:linkedin.com/posts "{t}"'))
         pubs = []
         for pb in smap.get("publications") or []:
             for t in topics[:2]:
@@ -648,7 +658,7 @@ class SpeakerSearch:
         for ph in smap.get("phrases") or []:
             li.append(("linkedin", ph, f'site:linkedin.com/posts "{ph}"'))
         topic_guests = [("guest", t, f'"{t}" podcast guest {year}') for t in topics]
-        presence = [("presence",) + j for j in _mix(guests, pubs, li, topic_guests)]
+        presence = [("presence",) + j for j in _mix(guests, media, pubs, li, topic_guests)]
         if smap or presence:
             log(f"Planned {len(named)} named event searches and {len(presence)} searches for guest spots, articles and LinkedIn posts")
         return _mix([("named",) + j[1:] for j in named], presence)
@@ -818,7 +828,7 @@ def merge_people(guests, speakers):
             continue
         g["events"] = g.get("events", 0) + sum(1 for e in added if e.get("kind", "event") == "event")
         g["shows"] = g.get("shows", 0) + sum(1 for e in added if e.get("kind") == "guest")
-        g["posts"] = g.get("posts", 0) + sum(1 for e in added if e.get("kind") in ("linkedin", "article"))
+        g["posts"] = g.get("posts", 0) + sum(1 for e in added if e.get("kind") in ("linkedin", "article", "media"))
         g["evidence"] = (g.get("evidence") or []) + added
         for k in ("score", "band", "score_reasons"):
             g.pop(k, None)  # more reasons to reach out, so score again
@@ -881,3 +891,101 @@ def prefilter_people(people, icp, log=None):
     if dropped and log:
         log(f"Left out {dropped} people on title or company alone, before any paid scoring")
     return dropped
+
+
+# ------------------------------------------------------------ companies lane
+
+# several people per company: the CEO, the sales or partnerships lead, marketing and operations (Anymailfinder's
+# decision maker categories). Any speaker at the company is found by the podcast and media search on top of these
+COMPANY_INVITE = ["ceo", "sales", "marketing", "operations"]
+
+
+def company_places(icp):
+    places = list(icp.get("hiring_places") or [])
+    if not places:
+        for cc in (icp.get("countries") or ["us"]):
+            places += [p for p in PLACES.get(cc, []) if p]
+    return places
+
+
+def run_companies(icp, log, used_queries, seen_domains, n_queries=30):
+    """One round of the companies lane: AI written searches, Google results through Serper, then each result read
+    as a company's own site or as a list of companies. Returns new company leads (not yet scored).
+    Cost: about $0.001 a search plus a few cheap AI reads."""
+    from concurrent.futures import ThreadPoolExecutor
+    from store import norm_domain as nd
+    summary = icp.get("summary", "")
+    like = list(dict.fromkeys((icp.get("lookalike_of") or []) + (icp.get("lookalike_seeds") or [])[::-1]))
+    queries = sources.claude_company_queries(summary, icp.get("target_companies"), company_places(icp), used_queries,
+                                             n_queries, like)
+    if not queries:
+        log("Companies: the AI could not write searches this round")
+        return []
+    used_queries += queries
+
+    def search(q):
+        try:
+            return q, sources.serper_search(q, 20) or []
+        except sources.SourceError as e:
+            return q, []
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        got = list(pool.map(search, queries))
+    results = []
+    for q, res in got:
+        for r in res:
+            r["query"] = q
+            results.append(r)
+    log(f"Companies: {len(queries)} searches gave {len(results)} results")
+    found = {}  # domain -> lead
+
+    def add(company, domain, label, url):
+        d = nd(domain)
+        if not d or "." not in d or d in seen_domains or d in found or any(b in d for b in sources.NOT_COMPANY_SITES):
+            return
+        found[d] = {"lane": "hiring", "source": "companies", "key": "c:" + d, "name": "", "title": "",
+                    "company": company or d, "domain": d, "linkedin": "", "employees": "", "industry": "", "about": "",
+                    "hq": "", "job_locations": [], "hiring_for": "", "open_roles": 0, "invite": list(icp.get("company_invite") or COMPANY_INVITE),
+                    "last_seen": "", "evidence": [{"label": label[:120], "url": url, "date": ""}], "checks": {}}
+
+    batches = [results[i:i + 25] for i in range(0, len(results), 25)]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        reads = list(pool.map(lambda b: (b, sources.claude_companies_from_results(b, summary)), batches))
+    lists = []
+    for b, rows in reads:
+        for row in rows or []:
+            r = b[row["i"]]
+            if row["kind"] == "company":
+                add(row["company"], r["link"], f"Found searching: {r['query']}", r["link"])
+            else:
+                lists.append(r)
+    seen_lists, lists_u = set(), []
+    for r in lists:
+        if r["link"] not in seen_lists:
+            seen_lists.add(r["link"])
+            lists_u.append(r)
+    lists_u = lists_u[:int(os.environ.get("COMPANY_LIST_PAGES", "12"))]
+
+    def read_list(r):
+        try:
+            return r, sources.claude_companies_from_page(sources.page_text(r["link"]), r["link"], summary)
+        except Exception:  # noqa: BLE001
+            return r, []
+
+    named_only = []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for r, rows in pool.map(read_list, lists_u):
+            for row in rows:
+                label = f"Listed on {r['title'][:80]}"
+                if row["website"]:
+                    add(row["company"], row["website"], label, r["link"])
+                else:
+                    named_only.append((row["company"], label, r["link"]))
+    # list pages that name companies without a link: one cheap search each finds the website
+    named_only = named_only[:int(os.environ.get("COMPANY_NAME_LOOKUPS", "60"))]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for (name, label, url), site in zip(named_only, pool.map(lambda x: sources.serper_find_website(x[0]), named_only)):
+            if site:
+                add(name, site, label, url)
+    log(f"Companies: {len(found)} new companies ({len(lists_u)} list pages read)")
+    return list(found.values())

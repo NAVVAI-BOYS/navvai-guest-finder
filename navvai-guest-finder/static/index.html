@@ -62,7 +62,7 @@ main{max-width:1240px;width:100%;margin:0 auto;padding:18px 24px 60px}
 .nav button{border:0;background:none;padding:8px 14px;border-radius:8px;font-weight:700;color:var(--muted);cursor:pointer}
 .nav button.on{background:var(--navy);color:#fff}
 .view{display:none}.view.on{display:block}
-.lanes{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.lanes{display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px}@media(max-width:1100px){.lanes{grid-template-columns:1fr}}
 .lane{background:#fff;border:2px solid var(--line);border-radius:14px;padding:18px 20px;cursor:pointer;transition:border-color .15s}
 .lane.on{border-color:var(--orange);box-shadow:0 4px 18px rgba(255,130,16,.12)}
 .lane h2{margin:0;font-size:20px;display:flex;align-items:center;gap:10px}
@@ -379,6 +379,15 @@ body:not(.running) .log::after{display:none}
         <div class="stats" data-stats="hiring"></div>
         <div class="srcs" data-srcs="hiring"></div>
       </div>
+      <div class="lane" data-lane="companies">
+        <h2><span class="dot"></span><span class="lico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-6h6v6"/></svg></span>Companies in the ICP</h2>
+        <p>Companies that fit, found in bulk from directories, member and exhibitor lists. We invite the CEO and the sales or partnerships lead, and speakers at them are found by the podcast search.</p>
+        <div class="runrow">
+          <label>Find <select data-amt="companies" aria-label="How many companies"></select> new</label>
+          <button class="btn" data-run="companies">Find companies</button>
+        </div>
+        <div class="srcs" data-srcs="companies"><span class="src on">Google search (cheap)</span><span class="src on">Directories and exhibitor lists</span><span class="src on">AI fit check</span></div>
+      </div>
     </div>
     <div class="logwrap"><button class="btn small danger" id="stopBtn" type="button" style="display:none">Stop</button><div class="log" id="log"></div></div>
 
@@ -394,7 +403,7 @@ body:not(.running) .log::after{display:none}
       <label class="btn ghost small" id="approvalUpLabel" title="Upload the approval sheet the client sent back">Upload approvals<input type="file" id="approvalFile" accept=".xlsx,.csv" style="display:none"></label>
       <button class="btn ghost small" id="exportBtn">Export CSV</button>
       <button class="btn dark small" id="findBtn">Find emails</button>
-<button class="btn ghost small" id="rescoreBtn" title="Score these leads again with the current scoring and ICP">Rescore</button>
+<button class="btn small ghost" id="likeBtn" type="button" title="Find more companies like the selected ones, or like any you type in">Find lookalikes</button><button class="btn ghost small" id="rescoreBtn" title="Score these leads again with the current scoring and ICP">Rescore</button>
       <button class="btn dark small" id="writeBtn">Write emails</button>
       <button class="btn ghost small" id="sendTestBtn" title="Send the ticked leads' written emails to your own inbox through Instantly, so you see exactly what they will get. Nothing goes to the leads">Send to me</button>
       <button class="btn small" id="sendBtn">Send to Instantly</button>
@@ -682,10 +691,30 @@ function renderTop() {
     $(`[data-srcs="${lane}"]`).innerHTML = list.map(([n2, on]) => `<span class="src ${on ? "on" : ""}" title="${on ? "On" : "Off: add its key in Render"}">${on ? "" : "○ "}${n2}</span>`).join("");
     if (S.amtFor !== c.id) { $(`[data-amt="${lane}"]`).value = String(c.icp[`target_${lane}`] || 100); }
   }
+  if (S.amtFor !== c.id) { $(`[data-amt="companies"]`).value = "100"; }
   S.amtFor = c.id;
   syncSegs();
   $("#findBtn").title = src.emails ? "Find verified emails with Anymailfinder" : "Add ANYMAILFINDER_API_KEY in Render to find emails here";
-  setRunning(c.running);
+  if (S.runFor !== c.id) { S.runFor = c.id; resumeRun(); } else if (!S.poll) setRunning(c.running);
+}
+// on opening a client (or coming back to one), ask the server what is running and pick the log back up
+async function resumeRun() {
+  clearTimeout(S.poll); S.poll = null;
+  const cid = S.cid;
+  setRunning(false); setSide(false);
+  try {
+    const r = await api(`/api/clients/${cid}/run`);
+    if (cid !== S.cid) return;
+    if (r.running) { setRunning(true); }
+    if (r.side_running) { setSide(true); }
+    if (r.running || r.side_running) {
+      const parts = [];
+      if (r.running) parts.push(r.log.join("\n"));
+      if (r.side_running) parts.push("EMAILS\n" + (r.side_log || []).join("\n"));
+      $("#log").style.display = "block"; $("#log").textContent = parts.join("\n\n") || "Working"; $("#log").scrollTop = 1e9;
+      pollRun();
+    }
+  } catch (e) { /* the next refresh tries again */ }
 }
 
 function countUp(el) {
@@ -724,7 +753,9 @@ $$(".lane").forEach(card => card.addEventListener("click", e => {
   selectLane(card.dataset.lane);
 }));
 function selectLane(lane) {
-  S.lane = lane; S.sel = new Set();
+  // companies found in bulk sit in the same list as hiring companies, filtered to where they came from
+  S.lane = lane === "companies" ? "hiring" : lane; S.sel = new Set();
+  if (lane === "companies") S.co = "list"; else if (lane === "hiring") S.co = "all";
   $$(".lane").forEach(x => x.classList.toggle("on", x.dataset.lane === lane));
   loadLeads();
 }
@@ -747,7 +778,7 @@ $$("[data-run]").forEach(b => b.onclick = async () => {
   selectLane(lane);
   try {
     await api(`/api/clients/${S.cid}/run`, {method: "POST", json: {lanes: [lane], amounts: {[lane]: +$(`[data-amt="${lane}"]`).value}}});
-    startPoll("Finding " + ({podcast: "podcast guests and speakers", hiring: "hiring companies"})[lane]);
+    startPoll("Finding " + ({podcast: "podcast guests and speakers", hiring: "hiring companies", companies: "companies in the ICP"})[lane]);
   } catch (e) { toast(e.message); }
 });
 $("#stopBtn").onclick = async () => {
@@ -761,7 +792,7 @@ function pollRun() {
   S.poll = setTimeout(async () => {
     try {
       const r = await api(`/api/clients/${cid}/run`);
-      if (cid !== S.cid) return;
+      if (cid !== S.cid) { S.poll = null; return; }
       const wasRun = document.body.classList.contains("running"), wasSide = !!S.sideOn;
       const parts = [];
       if (r.running || wasRun) parts.push(r.log.join("\n"));
@@ -770,19 +801,19 @@ function pollRun() {
       if (wasRun && !r.running) { setRunning(false); toast("Search finished"); }
       if (wasSide && !r.side_running) { setSide(false); toast("Emails finished"); }
       if ((wasRun && !r.running) || (wasSide && !r.side_running)) { await loadState(true); loadLeads(); }
-      if (r.running || r.side_running) pollRun();
-    } catch (e) { setRunning(false); setSide(false); }
+      if (r.running || r.side_running) pollRun(); else S.poll = null;
+    } catch (e) { setRunning(false); setSide(false); S.poll = null; }
   }, 1500);
 }
 
 // ---------------------------------------------------------------- leads
 const FILTERS = [["new", "New"], ["awaiting", "Awaiting approval"], ["approved", "Approved"], ["ready", "Ready to send"], ["no_email", "No email found"], ["contacted", "Sent"], ["exported", "Exported"], ["skipped", "Skipped"], ["all", "All"]];
 function leadType(l) {
-  if (l.lane === "hiring") return ["Hiring company", "t-hire"];
-  const parts = [l.shows ? "Podcast guest" : "", l.events ? "speaker" : "", l.posts ? "writer" : ""].filter(Boolean);
+  if (l.lane === "hiring") return l.source === "companies" ? ["Company in the ICP", "t-hire"] : ["Hiring company", "t-hire"];
+  const parts = [l.shows ? "Podcast guest" : "", l.events ? "speaker" : "", l.posts ? "in the media" : ""].filter(Boolean);
   if (parts.length > 1) return [parts.join(", ").replace(/^./, c => c.toUpperCase()).replace(/, ([^,]*)$/, " and $1"), "t-both"];
   if (l.events) return ["Event speaker", "t-spk"];
-  if (l.posts) return ["Writer and poster", "t-spk"];
+  if (l.posts) return ["In the media", "t-spk"];
   return ["Podcast guest", "t-pod"];
 }
 
@@ -790,15 +821,18 @@ function renderLaneTabs() {
   const c = client() || {counts: {}};
   const tot = lane => Object.values(c.counts[lane] || {}).reduce((a, b) => a + b, 0);
   $("#laneTabs").innerHTML = `<button data-lt="podcast" class="${S.lane !== "hiring" ? "on" : ""}">Podcast guests and speakers <i>${tot("podcast")}</i></button>`
-    + `<button data-lt="hiring" class="${S.lane === "hiring" ? "on" : ""}">Hiring companies <i>${tot("hiring")}</i></button>`
-    + (S.lane !== "hiring" ? `<span class="subtype">Show: ${[["all", "All"], ["pod", "Podcast guests"], ["spk", "Event speakers"], ["post", "Writers and posters"]].map(([v, t]) =>
+    + `<button data-lt="hiring" class="${S.lane === "hiring" ? "on" : ""}">Companies <i>${tot("hiring")}</i></button>`
+    + (S.lane === "hiring" ? `<span class="subtype">Show: ${[["all", "All"], ["hire", "Hiring"], ["list", "In the ICP"]].map(([v, t]) =>
+        `<button data-co="${v}" class="${(S.co || "all") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : "")
+    + (S.lane !== "hiring" ? `<span class="subtype">Show: ${[["all", "All"], ["pod", "Podcast guests"], ["spk", "Event speakers"], ["post", "Writers, posters and media"]].map(([v, t]) =>
         `<button data-sub="${v}" class="${(S.sub || "all") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : "")
     + `<span class="subtype">Score: ${[[0, "Any"], [6, "6+"], [7, "7+"], [8, "8+"]].map(([v, t]) =>
         `<button data-min="${v}" class="${(S.minScore || 0) === v ? "on" : ""}">${t}</button>`).join("")}</span>`
-    + (S.lane !== "hiring" && client()?.icp?.segments ? `<span class="subtype">Type: ${[["all", "All"], ["partner", "Partners"], ["buyer", "Buyers"], ["other", "Other"]].map(([v, t]) =>
+    + (client()?.icp?.segments ? `<span class="subtype">Type: ${[["all", "All"], ["partner", "Partners"], ["buyer", "Buyers"], ["other", "Other"]].map(([v, t]) =>
         `<button data-seg="${v}" class="${(S.seg || "all") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : "");
   $$("#laneTabs [data-lt]").forEach(b => b.onclick = () => selectLane(b.dataset.lt));
   $$("#laneTabs [data-sub]").forEach(b => b.onclick = () => { S.sub = b.dataset.sub; renderLaneTabs(); renderLeads(); });
+  $$("#laneTabs [data-co]").forEach(b => b.onclick = () => { S.co = b.dataset.co; renderLaneTabs(); renderLeads(); });
   $$("#laneTabs [data-min]").forEach(b => b.onclick = () => { S.minScore = +b.dataset.min; renderLaneTabs(); renderLeads(); });
   $$("#laneTabs [data-seg]").forEach(b => b.onclick = () => { S.seg = b.dataset.seg; renderLaneTabs(); renderLeads(); });
 }
@@ -860,7 +894,8 @@ function visibleLeads() {
   const isP = S.lane !== "hiring";
   return S.leads.filter(l => (!isP || !S.sub || S.sub === "all" || (S.sub === "pod" ? l.shows : S.sub === "post" ? l.posts : l.events))
     && (!S.minScore || (l.score || 0) >= S.minScore)
-    && (!isP || !S.seg || S.seg === "all" || (S.seg === "other" ? !["partner", "buyer"].includes(l.segment) : l.segment === S.seg)));
+    && (isP || !S.co || S.co === "all" || (S.co === "list" ? l.source === "companies" : l.source !== "companies"))
+    && (!S.seg || S.seg === "all" || (S.seg === "other" ? !["partner", "buyer"].includes(l.segment) : l.segment === S.seg)));
 }
 
 function renderLeads() {
@@ -885,13 +920,14 @@ function renderLeads() {
     const isP = l.lane !== "hiring";
     const top = isP
       ? `${esc(l.name)} <small>${esc([l.title, l.company].filter(Boolean).join(", ") || "Title and company not stated")}</small>`
-      : `${esc(l.company)} <small>Invite the ${esc((l.invite || []).map(x => x === "ceo" ? "CEO" : "head of " + x).join(" and "))}</small>`;
+      : `${esc(l.company)} <small>Invite the ${esc((l.invite || []).map(x => x === "ceo" ? "CEO" : x === "sales" && l.source === "companies" ? "sales or partnerships lead" : "head of " + x).join(" and "))}</small>`;
     const facts = [site ? `<a href="https://${esc(site)}" target="_blank" rel="noopener">${esc(site)}</a>` : `<span>No website found</span>`,
       l.employees ? `<span>${esc(l.employees)} staff</span>` : "", l.industry ? `<span>${esc(l.industry)}</span>` : "", l.hq ? `<span>${esc(l.hq)}</span>` : ""].filter(Boolean).join("");
     const ev = (l.evidence || [])[0];
-    const why1 = [l.shows ? `guest on ${l.shows} ${l.shows === 1 ? "show" : "shows"}` : "", l.events ? `speaking at ${l.events} ${l.events === 1 ? "event" : "events"}` : "", l.posts ? `writes or posts about it (${l.posts})` : ""].filter(Boolean).join(" and ");
+    const why1 = [l.shows ? `guest on ${l.shows} ${l.shows === 1 ? "show" : "shows"}` : "", l.events ? `speaking at ${l.events} ${l.events === 1 ? "event" : "events"}` : "", l.posts ? `in the media, posts or writing (${l.posts})` : ""].filter(Boolean).join(" and ");
     const because = isP
       ? `Found because: ${why1}${ev ? `, latest <a href="${esc(ev.url)}" target="_blank" rel="noopener">${esc(ev.label.split(": ")[0])}</a>` : ""}`
+      : l.source === "companies" ? `Found because: ${ev ? `<a href="${esc(ev.url)}" target="_blank" rel="noopener">${esc(ev.label)}</a>` : "matches the ICP"}`
       : `Found because: hiring ${esc(l.hiring_for)}${ev ? ` (<a href="${esc(ev.url)}" target="_blank" rel="noopener">job ad</a>)` : ""}${l.open_roles > 1 ? `, ${l.open_roles} roles open` : ""}`;
     const people = (l.contacts || []).map(p => `<span class="person">${esc(p.name || p.category)}${p.title ? ", " + esc(p.title) : ""} · ${esc(p.email)}${p.provider ? ` <i class="via">via ${esc(p.provider)}</i>` : ""}</span>`).join("");
     const drafts = (l.contacts || []).filter(p => p.draft).map(p => `<details class="draft"><summary>Email to ${esc((p.name || p.category || p.email).split(" ")[0])}: ${esc(p.draft.subject)}${p.draft.edited ? ` <i class="via">edited</i>` : ""}${p.draft.fallback && !p.draft.edited ? ` <i class="via std">standard email, no personal line</i>` : ""}</summary>
@@ -946,6 +982,17 @@ function renderLeads() {
   });
   $$("#leads input[data-key]").forEach(cb => cb.onchange = () => { cb.checked ? S.sel.add(cb.dataset.key) : S.sel.delete(cb.dataset.key); renderLeads(); });
 }
+$("#likeBtn").onclick = async () => {
+  const picked = S.leads.filter(l => S.sel.has(l.key) && l.company).map(l => l.company + (l.domain ? ` (${l.domain})` : ""));
+  const text = window.prompt("Find companies like these. Edit the list or type company names, separated by commas", [...new Set(picked)].join(", "));
+  if (!text || !text.trim()) return;
+  const like = text.split(",").map(x => x.trim()).filter(Boolean);
+  try {
+    await api(`/api/clients/${S.cid}/run`, {method: "POST", json: {lanes: ["companies"], amounts: {companies: +$('[data-amt="companies"]').value}, like}});
+    selectLane("companies");
+    startPoll("Finding companies like " + like.slice(0, 3).join(", ") + (like.length > 3 ? " and more" : ""));
+  } catch (e) { toast(e.message); }
+};
 $("#selAll").onchange = e => { S.sel = e.target.checked ? new Set(visibleLeads().map(l => l.key)) : new Set(); renderLeads(); };
 
 $("#skipBtn").onclick = async () => {

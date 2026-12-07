@@ -137,7 +137,7 @@ def judge(leads, sites, icp, log):
                           ("No website text. Judge from the company name if you know it, and from where they appeared: "
                            + "; ".join(x.get("label", "") for x in (l.get("evidence") or [])[:4]))} for l, s in batch]
         try:
-            return batch, sources.claude_judge(icp.get("summary", ""), icp.get("titles") or [], comps, bool(icp.get("segments")), icp.get("target_companies"))
+            return batch, sources.claude_judge(icp.get("summary", ""), icp.get("titles") or [], comps, bool(icp.get("segments")), list(dict.fromkeys((icp.get("lookalike_seeds") or [])[::-1] + (icp.get("target_companies") or []))))
         except sources.SourceError:
             return batch, []
 
