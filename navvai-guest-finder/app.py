@@ -707,13 +707,29 @@ SITEPRO_V3 = {
                "US companies excellent at one piece of the industrial stack (sensors, I/O, controllers, RTUs, telemetry radios, edge "
                "hardware, pumps and panels), regional automation distributors and reps, SCADA and controls integrators, engineering "
                "firms with a SCADA practice, and software or AI companies next to SCADA data, that do not sell their own SCADA or "
-               "cloud platform. SECOND, potential buyers: water and wastewater utilities, rural water systems, irrigation districts, "
+               "cloud platform. That software includes tools operators use alongside SCADA: maintenance and work orders, field "
+               "operations, connected worker, GIS and asset management, and oil and gas ticketing and dispatch. Hardware, software, "
+               "integrators, distributors and resellers all count (Dustin, 23 Oct 2026), so keep it broad. SECOND, potential buyers: water and wastewater utilities, rural water systems, irrigation districts, "
                "and oil and gas producers and midstream operators that run remote sites. Water, wastewater and oil and gas first, "
                "then agriculture and industrial. Extra weight on TX, NM, OK, CO, KS, AZ, LA, Mountain West and Plains. Not "
                "competitors: anyone selling their own SCADA or remote monitoring platform, and national giants like Siemens, "
                "Rockwell, Schneider, Emerson, Honeywell, GE Vernova and AVEVA.",
     "min_score": 6, "skip_public_sector": False, "segments": True,
 }
+SITEPRO_V5_SUMMARY = (
+    "Channel partners for SitePro, found through podcasts, events and posts. They do not need to partner with SitePro "
+    "already: that is what the conversation with Dustin is for. Partners only, not buyers. Keep it broad: hardware, "
+    "software, integrators, distributors and resellers all count (Dustin, 23 Oct 2026). US companies excellent at one "
+    "piece of the industrial stack (sensors, instruments, valves, I/O, controllers, RTUs, telemetry radios, edge hardware, "
+    "pumps and panels), regional automation distributors and reps, SCADA and controls integrators, engineering firms with "
+    "a SCADA practice, and software or AI companies next to SCADA data or used alongside it (maintenance and work orders, "
+    "field operations, connected worker, GIS and asset management, oil and gas ticketing and dispatch). Companies like the "
+    "ones on Dustin's Top 100 list are the model. Their markets: water and wastewater, oil and gas, then agriculture and "
+    "industrial. Extra weight on TX, NM, OK, CO, KS, AZ, LA, Mountain West and Plains. Left out: utilities and operators "
+    "(buyers, not partners), anyone selling their own SCADA or remote monitoring platform, and national giants like "
+    "Siemens, Rockwell, Schneider, Emerson, Honeywell, GE Vernova and AVEVA.")
+SITEPRO_BUYER_ONLY_TITLES = {"scada manager", "director of utilities", "utilities director", "public works director",
+                             "superintendent", "plant manager", "production manager", "water director"}
 SITEPRO_BUYER_TITLES = ["general manager", "director of operations", "operations manager", "vp operations", "vp of operations",
                         "scada manager", "director of utilities", "utilities director", "public works director",
                         "superintendent", "plant manager", "production manager", "water director", "chief operating officer", "coo"]
@@ -773,7 +789,40 @@ def navvai_role_tiers_v1():
     for c in data["clients"].values():
         if c["name"].strip().lower() == "navvai":
             c["icp"]["role_tiers"] = copy.deepcopy(NAVVAI_ROLE_TIERS)
-    data["navvai_role_tiers_v1"] = data["sitepro_segments_v1"] = 1
+    data["navvai_role_tiers_v1"] = 1
+    save()
+
+
+def sitepro_icp_v4():
+    """Dustin's 23 Oct call: hardware, software, integrators, distributors and resellers all count as partners,
+    including software operators use alongside SCADA. Updates only the summary."""
+    data = load()
+    if data.get("sitepro_icp_v4") == 1:
+        return
+    for c in data["clients"].values():
+        if c["name"].strip().lower() == "sitepro":
+            c["icp"]["summary"] = SITEPRO_V3["summary"]
+    data["sitepro_icp_v4"] = 1
+    save()
+
+
+def sitepro_partners_only_v5():
+    """SitePro: partners only (D, 7 Dec 2026). Buyers drop out like competitors, and the buyer only titles and
+    industries stop steering the search. Utilities and public bodies are skipped before anything is paid for."""
+    data = load()
+    if data.get("sitepro_partners_only_v5") == 1:
+        return
+    for c in data["clients"].values():
+        if c["name"].strip().lower() == "sitepro":
+            icp = c["icp"]
+            icp["summary"] = SITEPRO_V5_SUMMARY
+            icp["titles"] = [t for t in icp.get("titles") or [] if t not in SITEPRO_BUYER_ONLY_TITLES]
+            icp["industries"] = [x for x in icp.get("industries") or []
+                                 if x not in SITEPRO_BUYER_INDUSTRIES or x == "produced water"]
+            icp["skip_public_sector"] = True
+            icp["partners_only"] = True
+            icp.pop("source_map", None)  # map the shows and events again for partners only
+    data["sitepro_partners_only_v5"] = 1
     save()
 
 
@@ -930,6 +979,8 @@ def seed():
         sitepro_icp_v3()
         sitepro_places_v1()
         sitepro_segments_v1()
+        sitepro_icp_v4()
+        sitepro_partners_only_v5()
         navvai_content_roles_v1()
         navvai_role_tiers_v1()
         return
@@ -947,6 +998,11 @@ def seed():
             icp["hiring_places"] = list(SITEPRO_PLACES)
             icp["titles"] = list(dict.fromkeys((icp.get("titles") or []) + SITEPRO_BUYER_TITLES))
             icp["industries"] = list(dict.fromkeys((icp.get("industries") or []) + SITEPRO_BUYER_INDUSTRIES))
+            icp["summary"] = SITEPRO_V5_SUMMARY
+            icp["titles"] = [t for t in icp["titles"] if t not in SITEPRO_BUYER_ONLY_TITLES]
+            icp["industries"] = [x for x in icp["industries"] if x not in SITEPRO_BUYER_INDUSTRIES or x == "produced water"]
+            icp["skip_public_sector"] = True
+            icp["partners_only"] = True
         if s["name"].lower() == "skyrelis":
             icp.update(copy.deepcopy(SKYRELIS_ICP_V2))
         if s["name"].lower() == "navvai":
@@ -961,7 +1017,7 @@ def seed():
         data["contacted"][cid] = []
         data["runs"][cid] = []
     data["loose_v"] = 1
-    data["sitepro_icp_v2"] = data["ph_icp_v2"] = data["sitepro_approval_v1"] = data["skyrelis_icp_v2"] = data["sitepro_public_v1"] = data["sitepro_icp_v3"] = data["sitepro_places_v1"] = data["navvai_content_roles_v1"] = data["navvai_role_tiers_v1"] = 1
+    data["sitepro_icp_v2"] = data["ph_icp_v2"] = data["sitepro_approval_v1"] = data["skyrelis_icp_v2"] = data["sitepro_public_v1"] = data["sitepro_icp_v3"] = data["sitepro_places_v1"] = data["navvai_content_roles_v1"] = data["navvai_role_tiers_v1"] = data["sitepro_segments_v1"] = data["sitepro_icp_v4"] = data["sitepro_partners_only_v5"] = 1
     save()
 
 
@@ -2122,7 +2178,8 @@ def export(cid):
 # ------------------------------------------------------------------ client approval sheet: the client sees and approves every person
 
 SEGMENT_LABEL = {"partner": "Potential partner", "buyer": "Potential buyer, not a channel partner",
-                 "": "Not sure, check before approving"}
+                 "": "Not sure, check before approving", "unsure": "Not sure, check before approving",
+                 "neither": "Not a partner type", "competitor": "Competitor"}
 APPROVE_YES = {"yes", "y", "approve", "approved", "ok", "go", "true", "1", "x"}
 APPROVE_NO = {"no", "n", "reject", "rejected", "decline", "declined", "skip", "false", "0"}
 
@@ -2857,6 +2914,11 @@ def do_rescore(cid, lane, keys):
         moved = sum(1 for l in rows if before.get(l["key"]) != l.get("score"))
         floor = float(c["icp"].get("min_score") or 7)
         under = sum(1 for l in rows if l.get("score", 0) < floor)
+        if c["icp"].get("segments"):
+            seg = [l.get("segment") or "unsure" for l in rows if l.get("lane") == "podcast"]
+            log(f"Types: {seg.count('partner')} potential partners, {seg.count('buyer')} buyers, "
+                f"{seg.count('competitor')} competitors and {seg.count('neither')} not a partner type (both now under 6), "
+                f"{seg.count('unsure')} the AI could not place")
         log(f"Done. {moved} {'score' if moved == 1 else 'scores'} changed" + (f", {under} now under your floor of {floor:g}, so you can skip them" if under else ""))
     except Exception as e:  # noqa: BLE001
         log(f"Stopped: {e}")

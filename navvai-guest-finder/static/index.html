@@ -792,9 +792,15 @@ function renderLaneTabs() {
   $("#laneTabs").innerHTML = `<button data-lt="podcast" class="${S.lane !== "hiring" ? "on" : ""}">Podcast guests and speakers <i>${tot("podcast")}</i></button>`
     + `<button data-lt="hiring" class="${S.lane === "hiring" ? "on" : ""}">Hiring companies <i>${tot("hiring")}</i></button>`
     + (S.lane !== "hiring" ? `<span class="subtype">Show: ${[["all", "All"], ["pod", "Podcast guests"], ["spk", "Event speakers"], ["post", "Writers and posters"]].map(([v, t]) =>
-        `<button data-sub="${v}" class="${(S.sub || "all") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : "");
+        `<button data-sub="${v}" class="${(S.sub || "all") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : "")
+    + `<span class="subtype">Score: ${[[0, "Any"], [6, "6+"], [7, "7+"], [8, "8+"]].map(([v, t]) =>
+        `<button data-min="${v}" class="${(S.minScore || 0) === v ? "on" : ""}">${t}</button>`).join("")}</span>`
+    + (S.lane !== "hiring" && client()?.icp?.segments ? `<span class="subtype">Type: ${[["all", "All"], ["partner", "Partners"], ["buyer", "Buyers"], ["other", "Other"]].map(([v, t]) =>
+        `<button data-seg="${v}" class="${(S.seg || "all") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : "");
   $$("#laneTabs [data-lt]").forEach(b => b.onclick = () => selectLane(b.dataset.lt));
   $$("#laneTabs [data-sub]").forEach(b => b.onclick = () => { S.sub = b.dataset.sub; renderLaneTabs(); renderLeads(); });
+  $$("#laneTabs [data-min]").forEach(b => b.onclick = () => { S.minScore = +b.dataset.min; renderLaneTabs(); renderLeads(); });
+  $$("#laneTabs [data-seg]").forEach(b => b.onclick = () => { S.seg = b.dataset.seg; renderLaneTabs(); renderLeads(); });
 }
 
 function renderFilters() {
@@ -848,10 +854,19 @@ async function loadLeads() {
 function band(sc) { return sc >= 9 ? "s9" : sc >= 8 ? "s8" : sc >= 7 ? "s7" : "s0"; }
 const STATUS = {new: "New", awaiting: "Awaiting approval", approved: "Approved", ready: "Ready to send", no_email: "No email found", contacted: "Sent", exported: "Exported", skipped: "Skipped"};
 
+function visibleLeads() {
+  // the type, score and partner filters only narrow what is shown; Select all and the buttons work on what is shown
+  if (S.q) return S.leads;
+  const isP = S.lane !== "hiring";
+  return S.leads.filter(l => (!isP || !S.sub || S.sub === "all" || (S.sub === "pod" ? l.shows : S.sub === "post" ? l.posts : l.events))
+    && (!S.minScore || (l.score || 0) >= S.minScore)
+    && (!isP || !S.seg || S.seg === "all" || (S.seg === "other" ? !["partner", "buyer"].includes(l.segment) : l.segment === S.seg)));
+}
+
 function renderLeads() {
   $("#reopenBtn").style.display = ["contacted", "exported", "skipped", "no_email", "all"].includes(S.status) ? "" : "none";
   const isP = S.lane !== "hiring";
-  const rows = S.q ? S.leads : S.leads.filter(l => !isP || !S.sub || S.sub === "all" || (S.sub === "pod" ? l.shows : S.sub === "post" ? l.posts : l.events));
+  const rows = visibleLeads();
   $("#selAll").checked = rows.length && rows.every(l => S.sel.has(l.key));
   const n = S.sel.size;
   $("#findBtn").textContent = n ? `Find emails (${n})` : "Find emails";
@@ -888,7 +903,7 @@ function renderLeads() {
     return `<div class="lead ${S.sel.has(l.key) ? "sel" : ""}" style="--i:${Math.min(li, 12)}">
       <input type="checkbox" data-key="${esc(l.key)}" ${S.sel.has(l.key) ? "checked" : ""} aria-label="Select">
       <div>
-        <div class="top"><span class="ltype ${leadType(l)[1]}">${leadType(l)[0]}</span>${l.replied ? `<span class="ltype t-rep">Replied</span>` : ""}${l.role_mix === "both" ? `<span class="ltype t-ok" title="Hiring for content and pipeline roles at the same time">Content and pipeline</span>` : l.role_mix === "content" ? `<span class="ltype t-rep">Content hire</span>` : l.role_mix === "pipeline" ? `<span class="ltype t-spk">Pipeline hire</span>` : ""}${l.segment === "partner" ? `<span class="ltype t-ok">Potential partner</span>` : l.segment === "buyer" ? `<span class="ltype t-rep" title="A utility or operator: a possible customer, not a channel partner">Potential buyer</span>` : l.segment === "unsure" ? `<span class="ltype t-std" title="Could not tell if this company is a partner or a buyer. Check before sending for approval">Check type</span>` : ""}${l.approval === "yes" ? `<span class="ltype t-ok">Client approved</span>` : l.approval === "no" ? `<span class="ltype t-std">Client said no</span>` : l.status === "awaiting" ? `<span class="ltype t-rep">Awaiting approval</span>` : ""}${(l.contacts || []).some(p => p.draft && p.draft.fallback && !p.draft.edited) ? `<span class="ltype t-std" title="The personal line could not be written, so this is the standard email. Tick it and press Write emails to try again">Standard email</span>` : ""}${top}</div>
+        <div class="top"><span class="ltype ${leadType(l)[1]}">${leadType(l)[0]}</span>${l.replied ? `<span class="ltype t-rep">Replied</span>` : ""}${l.role_mix === "both" ? `<span class="ltype t-ok" title="Hiring for content and pipeline roles at the same time">Content and pipeline</span>` : l.role_mix === "content" ? `<span class="ltype t-rep">Content hire</span>` : l.role_mix === "pipeline" ? `<span class="ltype t-spk">Pipeline hire</span>` : ""}${l.segment === "partner" ? `<span class="ltype t-ok">Potential partner</span>` : l.segment === "buyer" ? `<span class="ltype t-rep" title="A utility or operator: a possible customer, not a channel partner">Potential buyer</span>` : l.segment === "competitor" ? `<span class="ltype t-std" title="Sells its own SCADA, monitoring or cloud platform">Competitor</span>` : l.segment === "neither" ? `<span class="ltype t-std" title="Not one of the partner or buyer types in the ICP">Not a partner type</span>` : l.segment === "unsure" ? `<span class="ltype t-std" title="Could not tell if this company is a partner or a buyer. Check before sending for approval">Check type</span>` : ""}${l.approval === "yes" ? `<span class="ltype t-ok">Client approved</span>` : l.approval === "no" ? `<span class="ltype t-std">Client said no</span>` : l.status === "awaiting" ? `<span class="ltype t-rep">Awaiting approval</span>` : ""}${(l.contacts || []).some(p => p.draft && p.draft.fallback && !p.draft.edited) ? `<span class="ltype t-std" title="The personal line could not be written, so this is the standard email. Tick it and press Write emails to try again">Standard email</span>` : ""}${top}</div>
         <div class="what">${l.what_they_do ? esc(l.what_they_do) : `<span class="mut">No description found on their website.</span>`}</div>
         <div class="facts">${facts}</div>
         <div class="because">${because}</div>
@@ -931,7 +946,7 @@ function renderLeads() {
   });
   $$("#leads input[data-key]").forEach(cb => cb.onchange = () => { cb.checked ? S.sel.add(cb.dataset.key) : S.sel.delete(cb.dataset.key); renderLeads(); });
 }
-$("#selAll").onchange = e => { S.sel = e.target.checked ? new Set(S.leads.map(l => l.key)) : new Set(); renderLeads(); };
+$("#selAll").onchange = e => { S.sel = e.target.checked ? new Set(visibleLeads().map(l => l.key)) : new Set(); renderLeads(); };
 
 $("#skipBtn").onclick = async () => {
   if (!S.sel.size) return toast("Select leads first");

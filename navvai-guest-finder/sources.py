@@ -999,22 +999,31 @@ def claude_judge(icp_summary, titles, companies, segments=False, examples=None):
   "partner" ONLY if the company is one of the partner types in the ICP above: makes one piece of the industrial
         stack (sensors, instruments, valves, I/O, controllers, RTUs, telemetry radios, edge hardware, pumps, panels),
         is a regional automation distributor or rep, a SCADA or controls integrator, an engineering firm with a SCADA
-        or controls practice, or builds software or AI that works on SCADA data;
+        or controls practice, or builds software or AI that works on SCADA data or that operators use alongside it
+        (maintenance and work orders, field operations, connected worker, GIS and asset management, oil and gas
+        ticketing and dispatch). The client wants hardware, software, integrators, distributors and resellers alike,
+        so keep it broad;
   "buyer" if it would use the client's product itself (a water or wastewater utility, water district, irrigation
         district, oil and gas producer, midstream or drilling operator running remote sites);
-  "competitor" if it sells its own SCADA, remote monitoring or cloud operations platform, or is a national giant;
-  "neither" for everything else, including general maintenance, workforce, field forms or business software,
-        investors, consultants with no engineering, and products not part of the industrial stack."""
+  "competitor" ONLY if its main product is SCADA or HMI software, or a remote monitoring or operations platform that
+        a customer would buy instead of the client's (for example a cloud SCADA for water or oil and gas sites), or it is
+        a national giant (Siemens, Rockwell, Schneider, Emerson, Honeywell, GE Vernova, AVEVA). A hardware maker
+        (sensors, radios, gateways, controllers, meters) that also offers an app, portal or cloud to view its own
+        devices is a "partner", not a competitor. So are integrators that set up SCADA for customers, and companies
+        like the ones the client picked. When unsure between partner and competitor, choose partner;
+  "neither" for everything else: software for unrelated fields (HR, accounting, marketing, factory floor tools
+        with no link to remote sites), investors, consultants with no engineering, and products not used in
+        industrial, water or oil and gas operations."""
     ex = ""
     if segments and examples:
         names = [re.sub(r"\s*\([^)]*\)\s*$", "", x).strip() for x in examples][:60]
         ex = "\nCOMPANIES THE CLIENT PICKED AS IDEAL PARTNERS (a company like these is a strong partner): " + "; ".join(names)
-    who = ("We look for podcast guests whose companies would make good PARTNERS for this client. Partners are the priority;"
-           " buyers are a second, smaller group.\nCLIENT'S ICP") if segments else "We look for podcast guests who are buyers for this client.\nCLIENT'S IDEAL BUYER"
+    who = ("We look for podcast guests whose companies would make good PARTNERS for this client. Only partners count;"
+           " we label buyers and competitors so they can be left out.\nCLIENT'S ICP") if segments else "We look for podcast guests who are buyers for this client.\nCLIENT'S IDEAL BUYER"
     prompt = f"""{who}: {icp_summary}{ex}
 TITLES THEY WANT: {", ".join(titles[:15])}
 
-For each company below, judge from its website text only. Be strict and use the whole 0 to 10 range.
+For each company below, judge from its website text; where there is none, use the company name if you know it. Be strict and use the whole 0 to 10 range.
 Return only a JSON array, one object per company in order, with keys:
 "employees": your best estimate of staff numbers as a whole number (0 if no idea),
 "deal": "large" if it sells to businesses with deals likely $50k+ a year or a long sales cycle to senior buyers,

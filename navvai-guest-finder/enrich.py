@@ -122,7 +122,9 @@ def ai_size_points(n, icp):
 
 def judge(leads, sites, icp, log):
     """Batch AI read of each company against the ICP, 10 per call. Skipped quietly with no AI key."""
-    todo = [(l, s) for l, s in zip(leads, sites) if s or l.get("about")]
+    # people with no website on file are still read: the AI often knows the company by name (FreeWave, Hoffer),
+    # and the shows and events they appeared on say what field they are in
+    todo = [(l, s) for l, s in zip(leads, sites) if s or l.get("about") or l.get("company")]
     if not todo:
         return
     batches = [todo[i:i + 10] for i in range(0, len(todo), 10)]
@@ -131,7 +133,9 @@ def judge(leads, sites, icp, log):
         comps = [{"person": l.get("name", ""), "title": l.get("title", ""), "company": l.get("company", ""),
                   "domain": (s or {}).get("domain") or l.get("domain", ""),
                   "text": " ".join(filter(None, [(s or {}).get("title"), (s or {}).get("about"), (s or {}).get("text"),
-                                                  l.get("about")]))} for l, s in batch]
+                                                  l.get("about")])) or
+                          ("No website text. Judge from the company name if you know it, and from where they appeared: "
+                           + "; ".join(x.get("label", "") for x in (l.get("evidence") or [])[:4]))} for l, s in batch]
         try:
             return batch, sources.claude_judge(icp.get("summary", ""), icp.get("titles") or [], comps, bool(icp.get("segments")), icp.get("target_companies"))
         except sources.SourceError:
@@ -283,6 +287,7 @@ def score(lead, icp, site):
     kind = ai.get("type") if icp.get("segments") else ""
     if kind == "competitor":
         # partner led clients (SitePro): a company selling its own platform is ruled out, even from the client's list
+        reasons[:] = [x for x in reasons if x["label"] != "Held down by the ICP match"]
         reasons.append({"label": "Ruled out", "points": 0, "max": 0, "note": "Sells its own platform, so a competitor"})
         band = "Below 6"
         return 0.0, band, reasons
@@ -290,7 +295,11 @@ def score(lead, icp, site):
         total = 5.0
         reasons.append({"label": "Not a partner or buyer type", "points": 0, "max": 0,
                         "note": "Not one of the partner or buyer types in the ICP, so held at 5"})
-    if kind == "buyer" and total > 7.0:
+    if kind == "buyer" and icp.get("partners_only") and total > 5.0:
+        total = 5.0
+        reasons.append({"label": "Buyer, not a partner", "points": 0, "max": 0,
+                        "note": "A possible customer, and this client wants partners only, so it is held at 5"})
+    elif kind == "buyer" and total > 7.0:
         # partners are the priority, so a 8 or 9 always means a strong partner
         total = 7.0
         reasons.append({"label": "Buyer, not partner", "points": 0, "max": 0,
@@ -331,7 +340,7 @@ def segment(lead, site):
     if t in ("partner", "buyer"):
         return t
     if t in ("neither", "competitor"):
-        return "unsure"
+        return t
     name = lead.get("company") or ""
     text = " ".join([(site or {}).get("title", ""), (site or {}).get("about", ""), ((site or {}).get("text") or "")[:4000],
                      lead.get("what_they_do") or ""])
