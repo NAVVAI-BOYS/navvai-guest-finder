@@ -1277,8 +1277,10 @@ def public_client(c):
     leads = load()["leads"].get(c["id"], {})
     counts = {}
     for l in leads.values():
-        counts.setdefault(l["lane"], {}).setdefault(l["status"], 0)
-        counts[l["lane"]][l["status"]] += 1
+        # companies found in bulk share the hiring list, but get their own count for their own card
+        lane = "companies" if l.get("source") == "companies" else l["lane"]
+        counts.setdefault(lane, {}).setdefault(l["status"], 0)
+        counts[lane][l["status"]] += 1
     return {"id": c["id"], "name": c["name"], "icp": c["icp"], "last_run": c.get("last_run", ""), "website": c.get("website", ""),
             "instantly": {"has_key": bool(key) or bool(os.environ.get("INSTANTLY_API_KEY")),
                           "key_hint": ("..." + key[-4:]) if key else ("from Render" if os.environ.get("INSTANTLY_API_KEY") else ""),

@@ -386,6 +386,7 @@ body:not(.running) .log::after{display:none}
           <label>Find <select data-amt="companies" aria-label="How many companies"></select> new</label>
           <button class="btn" data-run="companies">Find companies</button>
         </div>
+        <div class="stats" data-stats="companies"></div>
         <div class="srcs" data-srcs="companies"><span class="src on">Google search (cheap)</span><span class="src on">Directories and exhibitor lists</span><span class="src on">AI fit check</span></div>
       </div>
     </div>
@@ -681,8 +682,14 @@ function renderTop() {
   $("#clientName").textContent = c.name;
   $("#clientIcp").textContent = (c.icp.summary || "No ICP summary yet. Add one under ICP and settings.") + (c.last_run ? ` · Last run ${new Date(c.last_run).toLocaleString()}` : "");
   $("#nCon").textContent = c.contacted ? `(${c.contacted.toLocaleString()})` : "";
-  for (const lane of ["podcast", "hiring"]) {
+  for (const lane of ["podcast", "hiring", "companies"]) {
     const n = (c.counts[lane] || {});
+    if (lane === "companies") {
+      $(`[data-stats="companies"]`).innerHTML = [["New", n.new || 0], ["Ready to send", n.ready || 0], ["Sent", n.contacted || 0]]
+        .map(([l, v]) => `<div class="stat"><b data-count="${v}">${v.toLocaleString()}</b><span>${l}</span></div>`).join("");
+      $$(`[data-stats="companies"] b[data-count]`).forEach(countUp);
+      continue;
+    }
     $(`[data-stats="${lane}"]`).innerHTML = [["New", n.new || 0], ["Ready to send", n.ready || 0], ["Sent", n.contacted || 0]]
       .map(([l, v]) => `<div class="stat"><b data-count="${v}">${v.toLocaleString()}</b><span>${l}</span></div>`).join("");
     $$(`[data-stats="${lane}"] b[data-count]`).forEach(countUp);
@@ -820,7 +827,8 @@ function leadType(l) {
 
 function renderLaneTabs() {
   const c = client() || {counts: {}};
-  const tot = lane => Object.values(c.counts[lane] || {}).reduce((a, b) => a + b, 0);
+  const tot = lane => Object.values(c.counts[lane] || {}).reduce((a, b) => a + b, 0)
+    + (lane === "hiring" ? Object.values(c.counts.companies || {}).reduce((a, b) => a + b, 0) : 0);
   $("#laneTabs").innerHTML = `<button data-lt="podcast" class="${S.lane !== "hiring" ? "on" : ""}">Podcast guests and speakers <i>${tot("podcast")}</i></button>`
     + `<button data-lt="hiring" class="${S.lane === "hiring" ? "on" : ""}">Companies <i>${tot("hiring")}</i></button>`
     + (S.lane === "hiring" ? `<span class="subtype">Show: ${[["all", "All"], ["hire", "Hiring"], ["list", "In the ICP"]].map(([v, t]) =>
@@ -840,7 +848,9 @@ function renderLaneTabs() {
 
 function renderFilters() {
   renderLaneTabs();
-  const n = (client()?.counts[S.lane]) || {};
+  const cc = client()?.counts || {};
+  const n = {...(cc[S.lane] || {})};
+  if (S.lane === "hiring") for (const [k, v] of Object.entries(cc.companies || {})) n[k] = (n[k] || 0) + v;  // same list
   const total = Object.values(n).reduce((a, b) => a + b, 0);
   $("#filters").innerHTML = FILTERS.map(([v, l]) => `<button data-f="${v}" class="${v === S.status ? "on" : ""}">${l}<i>${v === "all" ? total : (n[v] || 0)}</i></button>`).join("");
   $$("#filters button").forEach(b => b.onclick = () => { S.status = b.dataset.f; S.sel = new Set(); loadLeads(); });
