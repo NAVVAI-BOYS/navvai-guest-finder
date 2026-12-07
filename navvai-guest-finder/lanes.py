@@ -773,7 +773,7 @@ class SpeakerSearch:
                     "event": r.get("event") or _event_from_url(r["url"]), "url": r["url"], "date": r.get("date", ""),
                     "checked": text is not None, "kind": "event"})
             else:
-                label = {"guest": "Guest spot", "linkedin": "LinkedIn", "article": "Article"}[kind] + ": " + (r.get("label") or r["url"])[:100]
+                label = {"guest": "Guest spot", "linkedin": "LinkedIn", "article": "Article", "media": "Media"}.get(kind, "Media") + ": " + (r.get("label") or r["url"])[:100]
                 p["events"].setdefault(r["url"], {"event": label, "url": r["url"], "date": r.get("date", ""),
                                                   "checked": True, "kind": kind})
         if dropped:
@@ -788,7 +788,7 @@ class SpeakerSearch:
             evs = sorted(p["events"].values(), key=lambda e: e["date"] or "", reverse=True)
             n_ev = sum(1 for e in evs if e["kind"] == "event")
             n_guest = sum(1 for e in evs if e["kind"] == "guest")
-            n_post = sum(1 for e in evs if e["kind"] in ("linkedin", "article"))
+            n_post = sum(1 for e in evs if e["kind"] in ("linkedin", "article", "media"))
             leads.append({
                 "lane": "podcast", "key": "p:" + key, "shows": n_guest,
                 "source": "events" if n_ev and not (n_guest or n_post) else "presence", "name": p["name"],

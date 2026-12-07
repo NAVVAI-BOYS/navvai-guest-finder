@@ -1708,7 +1708,14 @@ def find_until_target(cid, icp, people, log, run_id=None):
                     f"more than ${max_cpl:g} each, so it is not worth spending more today. "
                     "To get more fits, tighten the event topics in ICP and settings")
                 break
-        batch = search.next_round()
+        try:
+            batch = search.next_round()
+        except Exception as e:  # noqa: BLE001
+            # one bad search result must not lose the people already found: end the event search, finish the run
+            import traceback
+            traceback.print_exc()
+            log(f"Event and media search hit an error and stopped ({type(e).__name__}: {e}). Keeping everyone found so far")
+            break
         if batch is None:
             log(f"Stopped searching at {good} of {want}: {search.stopped}")
             break
@@ -1926,7 +1933,9 @@ def do_run(cid, which, amount=None, like=None):
                     f"{mix['pipeline']} pipeline only, {mix['content']} content only")
         log("Done. New: " + ", ".join(f"{new_count[l]} {names[l]}" for l in LANES if l in which))
     except Exception as e:  # noqa: BLE001
-        log(f"Run stopped: {e}")
+        import traceback
+        traceback.print_exc()
+        log(f"Run stopped by an error ({type(e).__name__}: {e}). People saved before it are still in the list")
     finally:
         try:
             run_summary(cid, which, new_count, log)
@@ -2324,7 +2333,7 @@ def why_line(l, icp, client_name=""):
             bits.append(f"Works at {l['company']}")
         shows = list(dict.fromkeys(_show_of(e["label"]) for e in ev
                                    if e.get("kind") in (None, "", "guest") and _show_of(e.get("label"))
-                                   and not e.get("label", "").startswith(("Guest spot", "LinkedIn", "Article"))))
+                                   and not e.get("label", "").startswith(("Guest spot", "LinkedIn", "Article", "Media"))))
         events = list(dict.fromkeys(e["label"].replace(" (page not checked)", "") for e in ev if e.get("kind") == "event"))
         spots = [e for e in ev if (e.get("label") or "").startswith("Guest spot")]
         posts = [e for e in ev if e.get("kind") in ("linkedin", "article")]
