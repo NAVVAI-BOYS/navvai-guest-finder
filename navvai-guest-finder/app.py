@@ -841,6 +841,24 @@ def sitepro_seed_v1():
     save()
 
 
+def company_invite_two_v1():
+    """Companies found today were set to invite four people. Back to two (CEO and sales or partnerships), with any
+    speaker at the company as the third (D, 7 Dec 2026)."""
+    data = load()
+    if data.get("company_invite_two_v1") == 1:
+        return
+    for leads in data.get("leads", {}).values():
+        for l in leads.values():
+            if l.get("source") == "companies" and l.get("invite") == ["ceo", "sales", "marketing", "operations"]:
+                l["invite"] = ["ceo", "sales"]
+    for pools in data.get("pool", {}).values():
+        for l in pools.get("hiring", []) or []:
+            if l.get("source") == "companies" and l.get("invite") == ["ceo", "sales", "marketing", "operations"]:
+                l["invite"] = ["ceo", "sales"]
+    data["company_invite_two_v1"] = 1
+    save()
+
+
 def media_reach_v1():
     """Look back three years for podcast guests on every client (D, 7 Dec 2026): someone on a show two years ago is
     still a person who puts themselves out there."""
@@ -1010,6 +1028,7 @@ def seed():
         sitepro_partners_only_v5()
         media_reach_v1()
         sitepro_seed_v1()
+        company_invite_two_v1()
         navvai_content_roles_v1()
         navvai_role_tiers_v1()
         return
@@ -1634,7 +1653,7 @@ def companies_until_target(cid, icp, log, already_good=0, pool_keys=()):
     seen = {l.get("domain") for l in leads_now.values() if l.get("domain")} | {k[2:] for k in pool_keys if k.startswith("c:")}
     used = list((data["clients"].get(cid, {}).get("icp") or {}).get("company_queries_used") or [])
     good, dry, out = already_good, 0, []
-    rounds = int(os.environ.get("COMPANY_MAX_ROUNDS", "8"))
+    rounds = int(os.environ.get("COMPANY_MAX_ROUNDS", "15"))
     for n in range(1, rounds + 1):
         if RUNS.get(cid, {}).get("stop"):
             log("Companies: stopped by you")
@@ -1652,8 +1671,8 @@ def companies_until_target(cid, icp, log, already_good=0, pool_keys=()):
         if good >= want:
             break
         dry = dry + 1 if added < 2 else 0
-        if dry >= 2:
-            log("Companies: two rounds in a row added almost no good fits, so stopping here")
+        if dry >= 3:
+            log("Companies: three rounds in a row added almost no good fits, so stopping here")
             break
     with store._lock:
         d2 = load()
@@ -2788,6 +2807,11 @@ def do_find_emails(cid, lane, keys):
                     raise AmfStop() from e
                 raise
 
+        # speakers (podcast, event, media) at each company, by website, with their titles in lower case
+        spk_titles = {}
+        for x in load()["leads"].get(cid, {}).values():
+            if x.get("lane") in PERSON_LANES and x.get("domain"):
+                spk_titles.setdefault(x["domain"].lower(), []).append((x.get("title") or "").lower())
         def one(l):
             found = []
             if lane in PERSON_LANES:
@@ -2815,7 +2839,15 @@ def do_find_emails(cid, lane, keys):
                 if r and r["email"]:
                     found.append({**r, "name": l["name"], "title": l.get("title") or r["title"]})
             else:
-                for cat in (l.get("invite") or ["ceo"])[:5]:
+                cats = list(l.get("invite") or ["ceo"])[:5]
+                if l.get("source") == "companies":
+                    # a speaker at the company who already holds one of these roles covers it: no second lookup
+                    for t in spk_titles.get((l.get("domain") or "").lower(), []):
+                        if "ceo" in cats and re.search(r"\b(ceo|chief executive|founder|owner|president)\b", t):
+                            cats.remove("ceo")
+                        if "sales" in cats and re.search(r"partner|channel|alliance|business development|\bsales\b", t):
+                            cats.remove("sales")
+                for cat in cats:
                     if stop.get("amf"):
                         return None if not found else found
                     r = amf(sources.amf_decision_maker, cat, l.get("domain", ""), l.get("company", ""))

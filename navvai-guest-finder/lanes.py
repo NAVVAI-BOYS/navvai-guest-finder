@@ -895,9 +895,10 @@ def prefilter_people(people, icp, log=None):
 
 # ------------------------------------------------------------ companies lane
 
-# several people per company: the CEO, the sales or partnerships lead, marketing and operations (Anymailfinder's
-# decision maker categories). Any speaker at the company is found by the podcast and media search on top of these
-COMPANY_INVITE = ["ceo", "sales", "marketing", "operations"]
+# two people per company: the CEO and the sales or partnerships lead (Anymailfinder's decision maker categories).
+# A speaker at the company (podcast, event, media) is the third, as their own lead; if the speaker already holds
+# one of these two roles, that lookup is skipped (D, 7 Dec 2026)
+COMPANY_INVITE = ["ceo", "sales"]
 
 
 def company_places(icp):
