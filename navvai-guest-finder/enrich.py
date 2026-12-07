@@ -133,7 +133,7 @@ def judge(leads, sites, icp, log):
                   "text": " ".join(filter(None, [(s or {}).get("title"), (s or {}).get("about"), (s or {}).get("text"),
                                                   l.get("about")]))} for l, s in batch]
         try:
-            return batch, sources.claude_judge(icp.get("summary", ""), icp.get("titles") or [], comps)
+            return batch, sources.claude_judge(icp.get("summary", ""), icp.get("titles") or [], comps, bool(icp.get("segments")), icp.get("target_companies"))
         except sources.SourceError:
             return batch, []
 
@@ -265,17 +265,42 @@ def score(lead, icp, site):
 
     # points above are out of 100 for easy weighting; the lead is scored out of 10
     if "fit" in ai:
-        # rules give 100, the AI's read of fit against the ICP summary gives 100; the score is 60/40
+        # the AI's read against the whole ICP is the main weight (60), the rule checks above share the other 40
+        # SitePro and other partner led clients: 70 of the 100 is how strong a partner the company would be
+        w = 0.7 if icp.get("segments") else 0.6
         for x in reasons:
-            x["points"], x["max"] = x["points"] * 0.6, x["max"] * 0.6
-        add("Matches the ICP", ai["fit"] * 4, 40, (ai.get("note") or "AI read of the website") + f" (AI: {ai['fit']:g}/10)")
+            x["points"], x["max"] = x["points"] * (1 - w), x["max"] * (1 - w)
+        add("Fits as a partner" if icp.get("segments") and ai.get("type") == "partner" else "Matches the ICP",
+            ai["fit"] * w * 10, w * 100, (ai.get("note") or "AI read of the website") + f" (AI: {ai['fit']:g}/10)")
     for x in reasons:
         x["points"], x["max"] = round(x["points"] / 10, 1), round(x["max"] / 10, 1)
     total = round(sum(x["points"] for x in reasons), 1)
+    if "fit" in ai and total > ai["fit"] + 1.5:
+        # good size, title and country cannot carry a company the ICP read says is wrong
+        total = round(ai["fit"] + 1.5, 1)
+        reasons.append({"label": "Held down by the ICP match", "points": 0, "max": 0,
+                        "note": f"The ICP read is {ai['fit']:g}/10, so the score cannot go above {total:g}"})
+    kind = ai.get("type") if icp.get("segments") else ""
+    if kind == "competitor":
+        # partner led clients (SitePro): a company selling its own platform is ruled out, even from the client's list
+        reasons.append({"label": "Ruled out", "points": 0, "max": 0, "note": "Sells its own platform, so a competitor"})
+        band = "Below 6"
+        return 0.0, band, reasons
+    if kind == "neither" and total > 5.0:
+        total = 5.0
+        reasons.append({"label": "Not a partner or buyer type", "points": 0, "max": 0,
+                        "note": "Not one of the partner or buyer types in the ICP, so held at 5"})
+    if kind == "buyer" and total > 7.0:
+        # partners are the priority, so a 8 or 9 always means a strong partner
+        total = 7.0
+        reasons.append({"label": "Buyer, not partner", "points": 0, "max": 0,
+                        "note": "A possible customer rather than a partner, so it tops out at 7"})
     tgt = target_match(lead, icp)
     if tgt:
-        total = max(total, 9.0)
-        reasons.append({"label": "On the client's target list", "points": 0, "max": 0, "note": tgt})
+        weak = ("fit" in ai and ai["fit"] < 5) or kind == "neither"
+        total = max(total, 7.0 if weak else 9.0)
+        reasons.append({"label": "On the client's target list", "points": 0, "max": 0,
+                        "note": tgt + (". The ICP read says weak fit, so it is kept at 7 for you to check, not 9" if weak else "")})
     ex = _word_hits(blob, icp.get("exclude") or []) if not tgt else []
     if ex:
         total = min(total, 2.0)
@@ -286,11 +311,14 @@ def score(lead, icp, site):
 
 
 BUYER_NAME = re.compile(r"\b(city of|town of|village of|county|municipal|utility|utilities|water district|water authority|"
-                        r"sewer|public works|special utility|water supply|rural water|irrigation district|river authority|authority|"
-                        r"resources|petroleum|exploration|producing|production company|operating|midstream|pipeline)\b", re.I)
+                        r"sewer|sanitation|district|public works|special utility|water supply|rural water|irrigation district|river authority|authority|"
+                        r"resources|petroleum|exploration|producing|production company|operating|midstream|pipeline|drilling|energy company|"
+                        r"oil and gas company)\b", re.I)
 PARTNER_WORDS = re.compile(r"\b(distributor|distribution|manufacturer'?s? rep|rep firm|representatives?|system integrator|integrator|"
                            r"integration|automation|controls|instrumentation|instruments|sensors?|telemetry|scada|plc|rtu|"
-                           r"hardware|manufacturer|manufactures|software|iiot|iot|engineering firm|panel|radios?)\b", re.I)
+                           r"hardware|manufacturer|manufactures|software|iiot|iot|engineering firm|panel|radios?|valves?|flow|metering|pumps?|"
+                           r"i/o|signal conditioning|measurement|level sensors?|pressure|gauges?|networking|mesh|edge|opc|"
+                           r"engineering|engineers|epcm|monitoring|analytics|wireless|ethernet|switches|relays)\b", re.I)
 BUYER_WORDS = re.compile(r"\b(water utility|wastewater treatment|our customers? and ratepayers|ratepayers|serving residents|"
                          r"exploration and production|e&p|oil and gas producer|operator of|we operate|midstream|"
                          r"municipal water|water and sewer service)\b", re.I)
@@ -299,6 +327,11 @@ BUYER_WORDS = re.compile(r"\b(water utility|wastewater treatment|our customers? 
 def segment(lead, site):
     """For clients that sort people into potential partners and potential buyers (SitePro): which one this person's company is.
     The company name decides first (a city or a utility is a buyer), then what the website says."""
+    t = (lead.get("ai") or {}).get("type")
+    if t in ("partner", "buyer"):
+        return t
+    if t in ("neither", "competitor"):
+        return "unsure"
     name = lead.get("company") or ""
     text = " ".join([(site or {}).get("title", ""), (site or {}).get("about", ""), ((site or {}).get("text") or "")[:4000],
                      lead.get("what_they_do") or ""])
@@ -311,7 +344,7 @@ def segment(lead, site):
         return "buyer"
     if p:
         return "partner"
-    return ""
+    return "unsure"
 
 
 def what_they_do(lead, site):

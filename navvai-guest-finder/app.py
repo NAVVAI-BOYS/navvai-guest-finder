@@ -773,7 +773,22 @@ def navvai_role_tiers_v1():
     for c in data["clients"].values():
         if c["name"].strip().lower() == "navvai":
             c["icp"]["role_tiers"] = copy.deepcopy(NAVVAI_ROLE_TIERS)
-    data["navvai_role_tiers_v1"] = 1
+    data["navvai_role_tiers_v1"] = data["sitepro_segments_v1"] = 1
+    save()
+
+
+def sitepro_segments_v1():
+    """Tag every SitePro lead found before the partner and buyer split, from what is already stored (no new reads)."""
+    data = load()
+    if data.get("sitepro_segments_v1") == 1:
+        return
+    for cid, c in data.get("clients", {}).items():
+        if not (c.get("icp") or {}).get("segments"):
+            continue
+        for l in data["leads"].get(cid, {}).values():
+            if l.get("lane") == "podcast" and l.get("segment") in (None, ""):
+                l["segment"] = enrich.segment(l, None)
+    data["sitepro_segments_v1"] = 1
     save()
 
 
@@ -914,6 +929,7 @@ def seed():
         sitepro_skip_public()
         sitepro_icp_v3()
         sitepro_places_v1()
+        sitepro_segments_v1()
         navvai_content_roles_v1()
         navvai_role_tiers_v1()
         return
@@ -1498,6 +1514,12 @@ def hiring_until_target(cid, icp, log, already_good=0, pool_keys=()):
     return out
 
 
+def counts_toward(r, icp):
+    """Partner led clients (SitePro) count only potential partners toward the target, so a run keeps looking for
+    partners instead of filling up on buyers. Buyers found on the way are still kept."""
+    return r.get("segment") == "partner" if icp.get("segments") and r.get("lane") == "podcast" else True
+
+
 def find_until_target(cid, icp, people, log, run_id=None):
     """Score the podcast guests, then keep searching events round after round until enough new people
     score at or above the floor. Stops early only for a real reason, and says which."""
@@ -1515,7 +1537,7 @@ def find_until_target(cid, icp, people, log, run_id=None):
         lanes.prefilter_people([p for p in people if is_new(p)], icp, log)
         todo = [p for p in people if is_new(p) and "score" not in p]
         enrich.enrich(todo, icp, log)
-        return sum(1 for p in people if is_new(p) and p.get("score", 0) >= floor)
+        return sum(1 for p in people if is_new(p) and p.get("score", 0) >= floor and counts_toward(p, icp))
 
     good = score_and_count()
     log(f"Podcast guests: {good} new people at {floor:g}+ of the {want} wanted"
@@ -1586,7 +1608,7 @@ def do_run(cid, which, amount=None):
         pooled = {lane: pool_take(cid, lane, start_idx, start_leads) for lane in LANES}
         if "podcast" in which:
             pool_p = pooled["podcast"]
-            ready = sum(1 for r in pool_p if r.get("score", 0) >= floor0)
+            ready = sum(1 for r in pool_p if r.get("score", 0) >= floor0 and counts_toward(r, icp))
             if ready >= target_for(icp, "podcast"):
                 log(f"Podcast guests: {ready} good fits are waiting from earlier runs, enough for this run, so no new search was needed")
                 people = pool_p
@@ -1684,7 +1706,8 @@ def do_run(cid, which, amount=None):
                 status = "contacted" if is_contacted(r, idx) else "new"
                 r["first_seen"] = now()
                 if status == "new":
-                    new_count[r["lane"]] += 1
+                    if counts_toward(r, c["icp"]):
+                        new_count[r["lane"]] += 1
                     new_keys.append(r["key"])
             r["status"] = status
             r["updated"] = now()

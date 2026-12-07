@@ -984,7 +984,7 @@ def _page_text(url):
     return clean_html(raw)[:60000]
 
 
-def claude_judge(icp_summary, titles, companies):
+def claude_judge(icp_summary, titles, companies, segments=False, examples=None):
     """One AI read of up to 10 companies against the client's ICP. Returns a list in the same order:
     {"employees": int or 0, "deal": "large|medium|small|consumer", "fit": 0 to 10, "note": short reason}."""
     key = os.environ.get("ANTHROPIC_API_KEY")
@@ -994,8 +994,24 @@ def claude_judge(icp_summary, titles, companies):
     blocks = []
     for i, c in enumerate(companies):
         blocks.append(f"[{i}] {c['person']} | {c['title']} | {c['company']} | {c['domain']}\n{c['text'][:1200]}")
-    prompt = f"""We look for podcast guests who are buyers for this client.
-CLIENT'S IDEAL BUYER: {icp_summary}
+    TYPE_KEY = """
+"type": one of these, judged strictly:
+  "partner" ONLY if the company is one of the partner types in the ICP above: makes one piece of the industrial
+        stack (sensors, instruments, valves, I/O, controllers, RTUs, telemetry radios, edge hardware, pumps, panels),
+        is a regional automation distributor or rep, a SCADA or controls integrator, an engineering firm with a SCADA
+        or controls practice, or builds software or AI that works on SCADA data;
+  "buyer" if it would use the client's product itself (a water or wastewater utility, water district, irrigation
+        district, oil and gas producer, midstream or drilling operator running remote sites);
+  "competitor" if it sells its own SCADA, remote monitoring or cloud operations platform, or is a national giant;
+  "neither" for everything else, including general maintenance, workforce, field forms or business software,
+        investors, consultants with no engineering, and products not part of the industrial stack."""
+    ex = ""
+    if segments and examples:
+        names = [re.sub(r"\s*\([^)]*\)\s*$", "", x).strip() for x in examples][:60]
+        ex = "\nCOMPANIES THE CLIENT PICKED AS IDEAL PARTNERS (a company like these is a strong partner): " + "; ".join(names)
+    who = ("We look for podcast guests whose companies would make good PARTNERS for this client. Partners are the priority;"
+           " buyers are a second, smaller group.\nCLIENT'S ICP") if segments else "We look for podcast guests who are buyers for this client.\nCLIENT'S IDEAL BUYER"
+    prompt = f"""{who}: {icp_summary}{ex}
 TITLES THEY WANT: {", ".join(titles[:15])}
 
 For each company below, judge from its website text only. Be strict and use the whole 0 to 10 range.
@@ -1003,8 +1019,8 @@ Return only a JSON array, one object per company in order, with keys:
 "employees": your best estimate of staff numbers as a whole number (0 if no idea),
 "deal": "large" if it sells to businesses with deals likely $50k+ a year or a long sales cycle to senior buyers,
         "medium" for mid sized business deals, "small" for self serve or low price business tools, "consumer" if it sells to the public,
-"fit": 0 to 10, how well this person and company match the client's ideal buyer,
-"note": under 15 words on why, plain words.
+"fit": 0 to 10, {"how strong a partner this company would be: how clearly it is one of the partner types and how much it looks like the companies the client picked (a buyer is scored on how good a customer it would be, a competitor or neither is 3 or under)" if segments else "how well this person and company match the client's ideal buyer"},
+"note": under 15 words on why, plain words.{TYPE_KEY if segments else ""}
 
 {chr(10).join(blocks)}"""
     data = fetch_json("https://api.anthropic.com/v1/messages",
@@ -1031,7 +1047,8 @@ Return only a JSON array, one object per company in order, with keys:
             fit = 0.0
         deal = str(r.get("deal") or "").lower()
         out.append({"employees": emp, "deal": deal if deal in ("large", "medium", "small", "consumer") else "",
-                    "fit": fit, "note": str(r.get("note") or "")[:140]})
+                    "fit": fit, "note": str(r.get("note") or "")[:140],
+                    "type": t if (t := str(r.get("type") or "").lower()) in ("partner", "buyer", "competitor", "neither") else ""})
     return out
 
 
