@@ -1002,7 +1002,9 @@ def claude_judge(icp_summary, titles, companies, segments=False, examples=None):
         or controls practice, or builds software or AI that works on SCADA data or that operators use alongside it
         (maintenance and work orders, field operations, connected worker, GIS and asset management, oil and gas
         ticketing and dispatch). The client wants hardware, software, integrators, distributors and resellers alike,
-        so keep it broad;
+        so keep it broad: any maker of equipment that sits on water, wastewater, oil and gas or agriculture sites
+        (sensors, acoustic or sewer monitoring tools, treatment skids and package plants, generators, metering,
+        drones with sensors) is a partner too, because SitePro can be bundled with or sold alongside their kit;
   "buyer" if it would use the client's product itself (a water or wastewater utility, water district, irrigation
         district, oil and gas producer, midstream or drilling operator running remote sites);
   "competitor" ONLY if its main product is SCADA or HMI software, or a remote monitoring or operations platform that
