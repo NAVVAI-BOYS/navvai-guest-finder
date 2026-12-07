@@ -366,6 +366,11 @@ def what_they_do(lead, site):
 def enrich(leads, icp, log):
     if not leads:
         return
+    for l in leads:
+        d = _client_domain(l, icp)
+        if d and d != (l.get("domain") or "").lower().replace("www.", ""):
+            l["domain"] = d
+            l.pop("website", None)
     with ThreadPoolExecutor(max_workers=8) as pool:
         sites = list(pool.map(lambda l: _safe_site(l), leads))
     judge(leads, sites, icp, log)
@@ -382,6 +387,19 @@ def enrich(leads, icp, log):
         lead.pop("site_links", None)
         lead.pop("ai", None)
     log(f"Read {read} of {len(leads)} company websites and scored each lead against the ICP")
+
+
+def _client_domain(lead, icp):
+    """When the company is on the client's own list (or a company they said yes to), use the website from that list,
+    not a guessed one: a guess sent ASTERRA (asterra.io, leak detection) to asterra.com, a real estate firm."""
+    name = _norm_co(lead.get("company"))
+    if not name:
+        return ""
+    for t in (icp.get("target_companies") or []) + (icp.get("lookalike_seeds") or []) + (icp.get("found_companies") or []):
+        m = re.match(r"^(.*?)\s*\(([^)]+)\)\s*$", t)
+        if m and _norm_co(m.group(1)) == name and "." in m.group(2):
+            return m.group(2).lower().replace("www.", "").strip()
+    return ""
 
 
 def _safe_site(lead):

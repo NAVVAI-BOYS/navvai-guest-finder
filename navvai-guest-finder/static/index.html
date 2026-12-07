@@ -171,7 +171,7 @@ textarea{min-height:96px;resize:vertical}
   .lanetabs .subtype button{font:inherit;font-size:13px;border:0;background:none;padding:4px 8px;border-radius:6px;cursor:pointer;color:#334155}
   .lanetabs .subtype button.on{background:#e2e8f0;font-weight:600}
   .ltype{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.3px;text-transform:uppercase;padding:2px 8px;border-radius:999px;margin-right:8px;vertical-align:middle}
-  .t-pod{background:#ffedd5;color:#9a3412}.t-spk{background:#e0f2fe;color:#075985}.t-both{background:#ede9fe;color:#5b21b6}.t-hire{background:#dcfce7;color:#166534}.t-rep{background:#fef9c3;color:#854d0e;margin-right:6px}.t-std{background:#fee2e2;color:#991b1b;margin-right:6px}.t-ok{background:#dcfce7;color:#166534;margin-right:6px}.via.std{color:#991b1b;opacity:1;font-weight:600}
+  .t-pod{background:#ffedd5;color:#9a3412}.t-spk{background:#e0f2fe;color:#075985}.t-both{background:#ede9fe;color:#5b21b6}.t-hire{background:#dcfce7;color:#166534}.t-rep{background:#fef9c3;color:#854d0e;margin-right:6px}.t-std{background:#fee2e2;color:#991b1b;margin-right:6px}.t-ok{background:#dcfce7;color:#166534;margin-right:6px}.t-list{background:#16233B;color:#FFD9A3;margin-right:6px}.via.std{color:#991b1b;opacity:1;font-weight:600}
 
 /* ============ visual polish (Dec 2026) ============ */
 :root{--bg:#F3F5F9;--line:#E6EAF0;--muted:#5F6B7C;--shadow:0 1px 2px rgba(16,24,40,.04),0 4px 14px rgba(16,24,40,.06);--shadow-lg:0 2px 4px rgba(16,24,40,.05),0 12px 32px rgba(16,24,40,.10);--r:14px}
@@ -828,7 +828,7 @@ function renderLaneTabs() {
         `<button data-sub="${v}" class="${(S.sub || "all") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : "")
     + `<span class="subtype">Score: ${[[0, "Any"], [6, "6+"], [7, "7+"], [8, "8+"]].map(([v, t]) =>
         `<button data-min="${v}" class="${(S.minScore || 0) === v ? "on" : ""}">${t}</button>`).join("")}</span>`
-    + (client()?.icp?.segments ? `<span class="subtype">Type: ${[["all", "All"], ["partner", "Partners"], ["buyer", "Buyers"], ["other", "Other"]].map(([v, t]) =>
+    + (client()?.icp?.segments ? `<span class="subtype">Type: ${[["all", "All"], ["partner", "Partners"], ["list", "On their list"], ["buyer", "Buyers"], ["other", "Other"]].map(([v, t]) =>
         `<button data-seg="${v}" class="${(S.seg || "all") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : "");
   $$("#laneTabs [data-lt]").forEach(b => b.onclick = () => selectLane(b.dataset.lt));
   $$("#laneTabs [data-sub]").forEach(b => b.onclick = () => { S.sub = b.dataset.sub; renderLaneTabs(); renderLeads(); });
@@ -888,6 +888,8 @@ async function loadLeads() {
 function band(sc) { return sc >= 9 ? "s9" : sc >= 8 ? "s8" : sc >= 7 ? "s7" : "s0"; }
 const STATUS = {new: "New", awaiting: "Awaiting approval", approved: "Approved", ready: "Ready to send", no_email: "No email found", contacted: "Sent", exported: "Exported", skipped: "Skipped"};
 
+function onList(l) { return (l.score_reasons || []).some(r => r.label === "On the client's target list"); }
+
 function visibleLeads() {
   // the type, score and partner filters only narrow what is shown; Select all and the buttons work on what is shown
   if (S.q) return S.leads;
@@ -895,7 +897,7 @@ function visibleLeads() {
   return S.leads.filter(l => (!isP || !S.sub || S.sub === "all" || (S.sub === "pod" ? l.shows : S.sub === "post" ? l.posts : l.events))
     && (!S.minScore || (l.score || 0) >= S.minScore)
     && (isP || !S.co || S.co === "all" || (S.co === "list" ? l.source === "companies" : l.source !== "companies"))
-    && (!S.seg || S.seg === "all" || (S.seg === "other" ? !["partner", "buyer"].includes(l.segment) : l.segment === S.seg)));
+    && (!S.seg || S.seg === "all" || (S.seg === "list" ? onList(l) : S.seg === "other" ? !["partner", "buyer"].includes(l.segment) : l.segment === S.seg)));
 }
 
 function renderLeads() {
@@ -939,7 +941,7 @@ function renderLeads() {
     return `<div class="lead ${S.sel.has(l.key) ? "sel" : ""}" style="--i:${Math.min(li, 12)}">
       <input type="checkbox" data-key="${esc(l.key)}" ${S.sel.has(l.key) ? "checked" : ""} aria-label="Select">
       <div>
-        <div class="top"><span class="ltype ${leadType(l)[1]}">${leadType(l)[0]}</span>${l.replied ? `<span class="ltype t-rep">Replied</span>` : ""}${l.role_mix === "both" ? `<span class="ltype t-ok" title="Hiring for content and pipeline roles at the same time">Content and pipeline</span>` : l.role_mix === "content" ? `<span class="ltype t-rep">Content hire</span>` : l.role_mix === "pipeline" ? `<span class="ltype t-spk">Pipeline hire</span>` : ""}${l.segment === "partner" ? `<span class="ltype t-ok">Potential partner</span>` : l.segment === "buyer" ? `<span class="ltype t-rep" title="A utility or operator: a possible customer, not a channel partner">Potential buyer</span>` : l.segment === "competitor" ? `<span class="ltype t-std" title="Sells its own SCADA, monitoring or cloud platform">Competitor</span>` : l.segment === "neither" ? `<span class="ltype t-std" title="Not one of the partner or buyer types in the ICP">Not a partner type</span>` : l.segment === "unsure" ? `<span class="ltype t-std" title="Could not tell if this company is a partner or a buyer. Check before sending for approval">Check type</span>` : ""}${l.approval === "yes" ? `<span class="ltype t-ok">Client approved</span>` : l.approval === "no" ? `<span class="ltype t-std">Client said no</span>` : l.status === "awaiting" ? `<span class="ltype t-rep">Awaiting approval</span>` : ""}${(l.contacts || []).some(p => p.draft && p.draft.fallback && !p.draft.edited) ? `<span class="ltype t-std" title="The personal line could not be written, so this is the standard email. Tick it and press Write emails to try again">Standard email</span>` : ""}${top}</div>
+        <div class="top"><span class="ltype ${leadType(l)[1]}">${leadType(l)[0]}</span>${l.replied ? `<span class="ltype t-rep">Replied</span>` : ""}${l.role_mix === "both" ? `<span class="ltype t-ok" title="Hiring for content and pipeline roles at the same time">Content and pipeline</span>` : l.role_mix === "content" ? `<span class="ltype t-rep">Content hire</span>` : l.role_mix === "pipeline" ? `<span class="ltype t-spk">Pipeline hire</span>` : ""}${onList(l) ? `<span class="ltype t-list" title="This company is on the client's own target list">On ${esc(client()?.name || "client")}'s list</span>` : ""}${l.segment === "partner" ? `<span class="ltype t-ok">Potential partner</span>` : l.segment === "buyer" ? `<span class="ltype t-rep" title="A utility or operator: a possible customer, not a channel partner">Potential buyer</span>` : l.segment === "competitor" ? `<span class="ltype t-std" title="Sells its own SCADA, monitoring or cloud platform">Competitor</span>` : l.segment === "neither" ? `<span class="ltype t-std" title="Not one of the partner or buyer types in the ICP">Not a partner type</span>` : l.segment === "unsure" ? `<span class="ltype t-std" title="Could not tell if this company is a partner or a buyer. Check before sending for approval">Check type</span>` : ""}${l.approval === "yes" ? `<span class="ltype t-ok">Client approved</span>` : l.approval === "no" ? `<span class="ltype t-std">Client said no</span>` : l.status === "awaiting" ? `<span class="ltype t-rep">Awaiting approval</span>` : ""}${(l.contacts || []).some(p => p.draft && p.draft.fallback && !p.draft.edited) ? `<span class="ltype t-std" title="The personal line could not be written, so this is the standard email. Tick it and press Write emails to try again">Standard email</span>` : ""}${top}</div>
         <div class="what">${l.what_they_do ? esc(l.what_they_do) : `<span class="mut">No description found on their website.</span>`}</div>
         <div class="facts">${facts}</div>
         <div class="because">${because}</div>
