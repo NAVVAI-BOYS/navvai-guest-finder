@@ -2271,6 +2271,8 @@ def set_status(cid):
     for k in body.get("keys", []):
         if k in leads:
             leads[k]["status"] = status
+            if status == "new":
+                leads[k].pop("approval", None)  # back to New means undecided again, so it can be sent for approval
             n += 1
     save()
     return jsonify(updated=n)

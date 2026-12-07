@@ -398,6 +398,7 @@ body:not(.running) .log::after{display:none}
       <span class="sp"></span>
       <label class="selall"><input type="checkbox" id="selAll"> Select all</label>
       <button class="btn ghost small" id="skipBtn">Skip</button>
+      <button class="btn ghost small" id="toNewBtn" title="Move the selected leads back to New, for example after skipping by mistake or to send them for approval again">Back to New</button>
       <button class="btn ghost small" id="reopenBtn" style="display:none" title="Put these back into the flow so they can be written and sent again">Move back to Ready</button>
       <button class="btn ghost small" id="approvalBtn" title="An Excel sheet for the client: every person, why we want to reach out, and proof links, with a Yes or No column">Send for approval</button>
       <label class="btn ghost small" id="approvalUpLabel" title="Upload the approval sheet the client sent back">Upload approvals<input type="file" id="approvalFile" accept=".xlsx,.csv" style="display:none"></label>
@@ -1001,6 +1002,13 @@ $("#skipBtn").onclick = async () => {
   if (!S.sel.size) return toast("Select leads first");
   await api(`/api/clients/${S.cid}/leads/status`, {method: "POST", json: {keys: [...S.sel], status: "skipped"}});
   toast(`${plural(S.sel.size, "lead")} skipped`); S.sel = new Set(); await loadState(true); loadLeads();
+};
+$("#toNewBtn").onclick = async () => {
+  if (!S.sel.size) return toast("Select leads first");
+  const sent = S.leads.filter(l => S.sel.has(l.key) && ["contacted", "sent"].includes(l.status)).length;
+  if (sent && !confirm(`${plural(sent, "lead")} already went out in a campaign. Move them back to New anyway?`)) return;
+  await api(`/api/clients/${S.cid}/leads/status`, {method: "POST", json: {keys: [...S.sel], status: "new"}});
+  toast(`${plural(S.sel.size, "lead")} back in New`); S.sel = new Set(); await loadState(true); loadLeads();
 };
 $("#reopenBtn").onclick = async () => {
   if (!S.sel.size) return toast("Select leads first");
