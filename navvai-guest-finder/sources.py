@@ -240,6 +240,10 @@ def _claude_json(prompt, max_tokens=3000, timeout=90):
     try:
         return json.loads(m.group(0)) if m else []
     except ValueError:
+        # a plain list of strings with stray quotes inside: keep each line's text
+        if m and "{" not in m.group(0):
+            return [x.strip().strip(",").strip().strip('"').strip() for x in m.group(0).strip("[]").splitlines()
+                    if len(x.strip().strip(",").strip('"').strip()) > 5]
         return []
 
 
@@ -1307,8 +1311,38 @@ def claude_company_queries(icp_summary, examples, places, avoid, n=30, like=None
               "types and places so each search finds different companies. No quotes needed. "
               + (f"Do not repeat these: {'; '.join(avoid[-80:])}. " if avoid else "")
               + "Return only a JSON array of strings.")
-    got = _claude_json(prompt, max_tokens=2500)
-    return [str(x).strip() for x in (got or []) if isinstance(x, str) and len(str(x).strip()) > 5][:n]
+    for attempt in range(2):
+        try:
+            got = _claude_json(prompt, max_tokens=3000)
+        except SourceError:
+            got = None
+        qs = [str(x).strip() for x in (got or []) if isinstance(x, str) and len(str(x).strip()) > 5]
+        if qs:
+            return qs[:n]
+    return fallback_company_queries(icp_summary, places, avoid, n)
+
+
+PARTNER_KINDS = ["SCADA integrator", "controls system integrator", "industrial automation distributor",
+                 "automation manufacturers rep", "telemetry radio manufacturer", "RTU manufacturer", "level sensor manufacturer",
+                 "flow meter manufacturer", "pump control panel builder", "industrial IoT gateway maker",
+                 "water treatment equipment manufacturer", "oilfield automation company", "engineering firm SCADA",
+                 "CMMS software water utilities", "GIS asset management software utilities", "oil and gas field software"]
+
+
+def fallback_company_queries(icp_summary, places, avoid, n=30):
+    """When the AI cannot write searches, build plain ones from partner types and places, skipping ones already used."""
+    if "scada" not in (icp_summary or "").lower():
+        return []  # these plain searches are written for SitePro style partners only
+    used = {a.lower() for a in (avoid or [])}
+    out = []
+    for p in (places or ["Texas", "Oklahoma", "New Mexico", "Colorado", "Kansas", "Louisiana", "Arizona"]):
+        for k in PARTNER_KINDS:
+            q = f"{k} {p}"
+            if q.lower() not in used:
+                out.append(q)
+    import random
+    random.shuffle(out)
+    return out[:n]
 
 
 def claude_companies_from_results(results, icp_summary):
