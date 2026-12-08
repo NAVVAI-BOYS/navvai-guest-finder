@@ -2073,6 +2073,89 @@ def run_logs(token):
     return Response("\n".join(out) or "No runs yet", mimetype="text/plain")
 
 
+def lookup_token():
+    import hashlib
+    seed = os.environ.get("HOOK_SECRET") or ADMIN_KEY or app.secret_key or "guest-finder"
+    return hashlib.sha256(("lead-lookup:" + str(seed)).encode()).hexdigest()[:24]
+
+
+LOOKUP_STATUS = {"new": "New, not sent yet", "awaiting": "Waiting for client approval", "approved": "Client approved, not sent yet",
+                 "ready": "Email written, not sent yet", "no_email": "No email found", "contacted": "Sent",
+                 "exported": "Exported", "skipped": "Skipped"}
+
+
+@app.get("/lookup/<token>")
+def lead_lookup(token):
+    """Is this person or company already in the guest finder, for any client? Plain text at a private address,
+    so Claude can check before a fit check or call sheet: what they are, which client, status, score and where we found them."""
+    if not hmac.compare_digest(token, lookup_token()):
+        return Response("Not found", status=404)
+    qs = [q.strip().lower() for q in re.split(r"[;\n]", request.args.get("q") or "") if len(q.strip()) >= 2]
+    if not qs:
+        return Response("Add ?q= with a name, company, website or email. Separate several with ;", mimetype="text/plain")
+    data = load()
+    out = []
+    for q in qs:
+        dom = q.split("@", 1)[1] if "@" in q else ""
+        q_dom = norm_domain(q) if "." in q and " " not in q else ""
+        hits = []
+        for cid, leads in data["leads"].items():
+            cname = data["clients"].get(cid, {}).get("name", cid)
+            for l in leads.values():
+                hay = [l.get("name", ""), l.get("company", ""), l.get("domain", ""), l.get("website", "")]
+                hay += [p.get(k, "") for p in l.get("contacts", []) for k in ("email", "name")]
+                hay = [str(h).lower() for h in hay if h]
+                ldom = (l.get("domain") or "").lower()
+                if any(q in h for h in hay) or (dom and dom == ldom) or (q_dom and q_dom == ldom):
+                    hits.append((cname, l, cid))
+        hits.sort(key=lambda x: -(x[1].get("score") or 0))
+        out.append(f"=== {q}: {len(hits)} {'match' if len(hits) == 1 else 'matches'} in the guest finder")
+        for cname, l, lcid in hits[:15]:
+            kind = ("Lookalike company" if l.get("source") == "companies" else lead_kind(l))
+            if l.get("name"):
+                who = l["name"] + (f", {l['title']}" if l.get("title") else "") + (f" at {l['company']}" if l.get("company") else "")
+            else:
+                who = l.get("company") or l.get("domain") or ""
+            bits = [f"Client: {cname}", kind, who + (f" ({l['domain']})" if l.get("domain") else ""),
+                    "Status: " + LOOKUP_STATUS.get(l.get("status"), l.get("status") or "")
+                    + (f" on {l['sent'][:10]}" if isinstance(l.get("sent"), str) else "")]
+            if l.get("score") is not None:
+                bits.append(f"Score {round(l['score'], 1)} of 10")
+            if l.get("first_seen"):
+                bits.append(f"Found {l['first_seen'][:10]}")
+            if l.get("replied"):
+                bits.append("Replied")
+            if l.get("approval"):
+                bits.append("Client approval: " + l["approval"])
+            if l.get("hiring_for"):
+                bits.append(f"Hiring for {l['hiring_for']}")
+            why = why_line(dict(l, company="", title=""), data["clients"].get(lcid, {}).get("icp", {}), "")
+            if why and l.get("lane") in PERSON_LANES:
+                bits.append("Where: " + why.rstrip("."))
+            emails = [p.get("email") for p in l.get("contacts", []) if p.get("email")]
+            if emails:
+                bits.append("Emails: " + ", ".join(emails[:4]))
+            out.append(" | ".join(bits))
+        sent = []
+        for cid, lst in data.get("contacted", {}).items():
+            cname = data["clients"].get(cid, {}).get("name", cid)
+            for e in lst:
+                hay = " ".join(str(e.get(k, "")) for k in ("email", "name", "company", "domain")).lower()
+                if q in hay or (dom and dom == e.get("domain")) or (q_dom and q_dom == e.get("domain")):
+                    sent.append(f"Already contacted for {cname}: " + ", ".join(str(e[k]) for k in ("name", "email", "company")
+                                                                         if e.get(k)) + f" ({e.get('source', '')}, {str(e.get('date', ''))[:10]})")
+        out += sent[:10]
+        if not hits and not sent:
+            out.append("Not in the guest finder and never contacted")
+        out.append("")
+    return Response("\n".join(out), mimetype="text/plain")
+
+
+@app.get("/api/lookup-url")
+def lookup_url():
+    return jsonify(url=request.host_url.rstrip("/").replace("http://", "https://") + f"/lookup/{lookup_token()}")
+
+
 @app.get("/api/logs-url")
 def logs_url():
     return jsonify(url=request.host_url.rstrip("/").replace("http://", "https://") + f"/logs/{logs_token()}")
@@ -2390,17 +2473,44 @@ def why_line(l, icp, client_name=""):
 
 
 def approval_rows(cid, lane, keys):
+    """The leads for an approval sheet. lane "all" takes people and companies together, in one file."""
     c = client_or_404(cid)
     icp = c["icp"]
     leads = load()["leads"].get(cid, {})
     floor = float(icp.get("min_score") or 7)
+    in_lane = (lambda l: True) if lane == "all" else (lambda l: l["lane"] == lane)
     if keys:
-        picked = [leads[k] for k in keys if k in leads and leads[k]["lane"] == lane]
+        picked = [leads[k] for k in keys if k in leads and in_lane(leads[k])]
     else:
-        picked = [l for l in leads.values() if l["lane"] == lane and l["status"] == "new" and (l.get("score") or 0) >= floor]
+        picked = [l for l in leads.values() if in_lane(l) and l["status"] == "new" and (l.get("score") or 0) >= floor]
     picked.sort(key=lambda l: (l.get("segment") == "partner", lanes.MIX_RANK.get(l.get("role_mix") or "", 2),
                                l.get("score") or 0), reverse=True)
     return c, picked
+
+
+def approval_split(c, picked):
+    """Split the picked leads into what goes in the sheet, what is approved already (on the client's own
+    target list, so obviously approved) and what is left out (not a partner type for a partners only client)."""
+    icp = c["icp"]
+    sheet, on_list, left_out = [], [], []
+    for l in picked:
+        seg = l.get("segment") or ""
+        if icp.get("segments") and (seg in ("competitor", "neither") or (seg == "buyer" and icp.get("partners_only"))):
+            left_out.append(l)
+        elif enrich.target_match(l, icp):
+            on_list.append(l)
+        else:
+            sheet.append(l)
+    # the same person found twice at one company (Lauren and Loren Guy, Jeff Scott and Jeff N. Scott)
+    seen, out = set(), []
+    for l in sheet:
+        if l["lane"] in PERSON_LANES and l.get("name"):
+            k = ((l.get("domain") or l.get("company") or "").lower(), l["name"].split()[-1].lower())
+            if k in seen:
+                continue
+            seen.add(k)
+        out.append(l)
+    return out, on_list, left_out
 
 
 ROLE_WHY = {"ceo": "CEO: runs the company and can say yes to a partnership",
@@ -2430,98 +2540,164 @@ def person_role_why(title):
     if re.search(r"marketing|cmo|brand|communications", t):
         return "Runs marketing, the team behind co-marketing and joint content"
     if re.search(r"operations|coo|field|service", t):
-        return "Runs operations, close to the sites and kit SitePro works with"
+        return "Runs operations, close to the sites and kit day to day"
     return "A senior person there who already speaks publicly, a warm way into the company"
 
 
-def build_approval_xlsx(c, lane, picked):
+ROLE_SHORT = {"ceo": "CEO", "sales": "sales or partnerships lead", "marketing": "marketing lead", "operations": "operations lead",
+              "engineering": "engineering lead", "it": "IT lead", "finance": "finance lead", "hr": "people lead"}
+
+
+def _and(xs):
+    xs = [x for x in xs if x]
+    return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1] if xs else ""
+
+
+def _cap(t):
+    return t[:1].upper() + t[1:]
+
+
+def build_approval_xlsx(c, picked):
+    """One sheet for the client, the house layout: section 1 is people who have been on podcasts, at events or
+    in the media, section 2 is companies. No scores (they sway the decision), no blank cells, strongest first."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.worksheet.datavalidation import DataValidation
     icp = c["icp"]
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "For approval"
-    person = lane in PERSON_LANES
-    head = (["Approve (Yes or No)", "Your notes", "Name", "Title", "Company", "Website", "Type", "Fit score out of 10",
-             "What the company does", "Why the company fits", "Why this person", "Proof 1", "Proof 2", "Proof 3",
-             "Found on", "Ref"]
-            if person else
-            ["Approve (Yes or No)", "Your notes", "Company", "Website", "Type", "Who we would invite and why",
-             "Fit score out of 10", "What the company does", "Why the company fits", "Why we want to reach out",
-             "Speakers at this company", "Proof 1", "Proof 2", "Proof 3", "Found on", "Ref"])
-    ws.append(head)
-    # people at each company who have been on a show, spoken or posted, so the client sees the warm way in
+    partners = bool(icp.get("segments"))
+    people = sorted([l for l in picked if l["lane"] in PERSON_LANES], key=lambda l: -(l.get("score") or 0))
+    cos = sorted([l for l in picked if l["lane"] not in PERSON_LANES], key=lambda l: -(l.get("score") or 0))
+    lookalike = all(l.get("source") == "companies" for l in cos)
+    fit_default = "Matches the partner profile" if partners else "Matches your ideal customer profile"
     speakers = {}
     for x in load()["leads"].get(c["id"], {}).values():
         if x.get("lane") in PERSON_LANES and x.get("domain") and x.get("name"):
             where = why_line(dict(x, company="", title=""), icp, "").rstrip(".")
             speakers.setdefault(x["domain"], []).append(f"{x['name']}" + (f", {x['title']}" if x.get("title") else "")
                                                         + (f" ({where})" if where else ""))
-    for l in picked:
+
+    def proof(l):
         links = [e.get("url", "") for e in (l.get("evidence") or []) if e.get("url")][:3]
-        links += [""] * (3 - len(links))
-        site = l.get("domain") or l.get("website") or ""
-        found = (l.get("first_seen") or "")[:10]
-        score = l.get("score")
-        fits = icp_reason(l) or l.get("what_they_do", "")
-        kind = SEGMENT_LABEL.get(l.get("segment") or "", "") if icp.get("segments") else ""
-        sc = round(score, 1) if isinstance(score, (int, float)) else ""
-        if person:
-            why_p = person_role_why(l.get("title")) + ". " + why_line(l, icp, c["name"])
-            ws.append(["", "", l.get("name", ""), l.get("title", ""), l.get("company", ""), site, kind, sc,
-                       l.get("what_they_do", ""), fits, why_p] + links + [found, l["key"]])
-        else:
-            invite = "\n".join(ROLE_WHY.get(x, x) for x in l.get("invite", ["ceo"]))
-            spk = "\n".join(speakers.get(site, [])[:4])
-            ws.append(["", "", l.get("company", ""), site, kind, invite, sc, l.get("what_they_do", ""), fits,
-                       why_line(l, icp, c["name"]) or "Matches the ICP", spk] + links + [found, l["key"]])
-    bold = Font(bold=True, color="FFFFFF")
-    fill = PatternFill("solid", fgColor="16233B")
+        return "\n".join(links) or ("Their own website" if l.get("domain") else "Found through search")
+
+    def common(l):
+        site = l.get("domain") or l.get("website") or "Not found yet"
+        fits = icp_reason(l) or l.get("what_they_do") or fit_default
+        does = l.get("what_they_do") or fits
+        return site, does, fits
+
+    head = ["Approve (Yes or No)", "Your notes", "Lead type", "Name", "Title", "Company", "Website",
+            "What the company does", "Why the company fits", "Why this person or company", "Who we would invite and why",
+            "Speakers at this company", "Proof (where we found them)", "Found on", "Ref"]
+    rows_p, rows_c = [], []
+    for l in people:
+        site, does, fits = common(l)
+        co = l.get("company") or "Not found yet"
+        rows_p.append(["", "", "Podcast, event or media guest", l.get("name") or "Not found yet",
+                       l.get("title") or f"Speaker for {co}", co, site, does, fits,
+                       person_role_why(l.get("title")) + ". " + why_line(l, icp, c["name"]),
+                       "Invite this person directly", "They are the speaker", proof(l),
+                       (l.get("first_seen") or "")[:10] or "Not recorded", l["key"]])
+    for l in cos:
+        site, does, fits = common(l)
+        roles = l.get("invite") or ["ceo"]
+        rows_c.append(["", "", "Lookalike company" if l.get("source") == "companies" else "Hiring company",
+                       "Named when we look up emails", _cap(_and([ROLE_SHORT.get(x, x) for x in roles])),
+                       l.get("company") or site, site, does, fits,
+                       why_line(l, icp, c["name"]) or ("Looks like the companies on your list" if l.get("source") == "companies"
+                                                        else "Matches what you are looking for"),
+                       "\n".join(ROLE_WHY.get(x, x) for x in roles),
+                       "\n".join(speakers.get(l.get("domain") or "", [])[:4]) or "None found yet", proof(l),
+                       (l.get("first_seen") or "")[:10] or "Not recorded", l["key"]])
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "For approval"
+    ws.append(head)
+    navy, yellow, gold = (PatternFill("solid", fgColor=x) for x in ("16233B", "FFF4CC", "B08C3D"))
     for cell in ws[1]:
-        cell.font, cell.fill = bold, fill
+        cell.font, cell.fill = Font(bold=True, color="FFFFFF"), navy
         cell.alignment = Alignment(wrap_text=True, vertical="center")
     ws.row_dimensions[1].height = 32
-    yes_fill = PatternFill("solid", fgColor="FFF4D6")
-    widths = ([16, 28, 22, 26, 26, 22, 30, 10, 40, 45, 55, 30, 30, 30, 12, 8] if person
-              else [16, 28, 28, 22, 30, 45, 10, 40, 45, 45, 45, 30, 30, 30, 12, 8])
-    for i, w in enumerate(widths):
-        ws.column_dimensions[chr(65 + i)].width = w
-    for row in ws.iter_rows(min_row=2):
-        for cell in row:
-            cell.alignment = Alignment(wrap_text=True, vertical="top")
-        row[0].fill = yes_fill
-        row[1].fill = yes_fill
-    ref_col = chr(64 + len(head))
-    ws.column_dimensions[ref_col].hidden = True
-    ws.freeze_panes = "C2"
-    ws.auto_filter.ref = f"A1:{ref_col}{max(ws.max_row, 1)}"
-    if picked:
+    who = "potential partner" if partners else "potential guest or customer"
+    banners, answer_ranges = [], []
+    if rows_p:
+        ws.append([f"SECTION 1: PEOPLE WHO HAVE BEEN ON PODCASTS, AT EVENTS OR IN THE MEDIA. We are targeting them because they "
+                   f"already speak publicly about this field, so they are the warmest way into a {who}. "
+                   "'Why this person or company' shows where they appeared."])
+        banners.append(ws.max_row)
+        for r in rows_p:
+            ws.append(r)
+        answer_ranges.append((banners[-1] + 1, ws.max_row))
+    if rows_c:
+        n = 2 if rows_p else 1
+        if lookalike:
+            what = ("LOOKALIKE COMPANIES THAT WOULD MAKE GOOD PARTNERS" if partners else "LOOKALIKE COMPANIES THAT FIT YOUR PROFILE")
+            why = "They look like the companies on your list."
+        else:
+            what = "COMPANIES THAT FIT YOUR PROFILE"
+            why = "They match what you are looking for, and many are growing right now."
+        ws.append([f"SECTION {n}: {what}. {why} We would invite the people under 'Who we would invite and why', plus any speaker there."])
+        banners.append(ws.max_row)
+        for r in rows_c:
+            ws.append(r)
+        answer_ranges.append((banners[-1] + 1, ws.max_row))
+    for i in range(2, ws.max_row + 1):
+        if i in banners:
+            ws.merge_cells(start_row=i, start_column=1, end_row=i, end_column=len(head) - 1)
+            ws.cell(i, 1).fill = gold
+            ws.cell(i, 1).font = Font(bold=True, color="FFFFFF", size=12)
+            ws.cell(i, 1).alignment = Alignment(wrap_text=True, vertical="center")
+            ws.row_dimensions[i].height = 36
+            continue
+        for j in range(1, len(head) + 1):
+            ws.cell(i, j).alignment = Alignment(wrap_text=True, vertical="top")
+        ws.cell(i, 1).fill = yellow
+        ws.cell(i, 2).fill = yellow
+        u = str(ws.cell(i, 13).value or "").split("\n")[0]
+        if u.startswith("http"):
+            ws.cell(i, 13).hyperlink = u
+            ws.cell(i, 13).font = Font(color="1F4E99", underline="single")
+    for i, w in enumerate([14, 26, 20, 22, 26, 26, 24, 42, 42, 48, 42, 36, 40, 12, 8], 1):
+        ws.column_dimensions[chr(64 + i)].width = w
+    ws.column_dimensions["O"].hidden = True
+    ws.freeze_panes = "D2"
+    if answer_ranges:
         dv = DataValidation(type="list", formula1='"Yes,No"', allow_blank=True)
         dv.error, dv.errorTitle = "Please choose Yes or No", "Approve"
         ws.add_data_validation(dv)
-        dv.add(f"A2:A{ws.max_row}")
-    how = wb.create_sheet("How to use")
-    for line in [
-        f"{c['name']}: people we would like to invite onto the show",
-        "",
-        "1. Read each row. 'Why the company fits' says why the company matches what you are looking for. 'Why this person' "
-        "(or 'Who we would invite and why') says why we chose that person or role, and where they have appeared, such as "
-        "a podcast, event or video. The proof links show where we found them.",
-        "2. In the first column choose Yes to approve or No to leave them out. Leave it blank if you are not sure yet.",
-        "3. Add anything we should know in 'Your notes', for example an existing relationship or a better person to approach.",
-        "4. Send the file back. Nobody on this list is contacted until you approve them, and anyone marked No is never contacted.",
-        "",
-        f"Fit score: how closely the person and their company match your ideal guest, out of 10. "
-        f"We only list people at {float(icp.get('min_score') or 7):g} or above.",
-    ] + ([
-        "",
-        "Type: 'Potential partner' companies come first. 'Potential buyer' rows are utilities and operators: please note they "
-        "are possible customers for you, not channel partners, so the conversation with them is a different one.",
-    ] if icp.get("segments") else []):
+        for a, b in answer_ranges:
+            dv.add(f"A{a}:A{b}")
+
+    how = wb.create_sheet("How to use", 0)
+    lines = [f"{c['name']}: {'potential partners' if partners else 'people and companies'} for approval", ""]
+    parts = []
+    if rows_p:
+        parts.append(f"{len(rows_p)} {'person' if len(rows_p) == 1 else 'people'} who have been on podcasts, spoken at events or appeared in the media")
+    if rows_c:
+        parts.append(f"{len(rows_c)} {'company' if len(rows_c) == 1 else 'companies'} that fit {'the partner profile' if partners else 'your profile'}")
+    lines.append(", followed by ".join(parts) + ".")
+    if partners:
+        lines.append("Everyone here is a potential partner. No buyers or competitors.")
+    if icp.get("target_companies"):
+        lines.append("Companies already on your own target list are left out, as you have already approved them.")
+    lines += ["",
+              "1. Read each row. 'Why the company fits' says why the company matches what you are looking for. 'Why this person "
+              "or company' says why we chose them and where they have appeared, such as a podcast, event or video.",
+              "2. Type Yes or No in the first column, or pick it from the dropdown. Blank means not decided yet.",
+              "3. Add anything we should know in 'Your notes', such as a better contact or a company you already work with.",
+              "4. Send the file back as it is, with the columns in place. Nobody is contacted until you approve them, "
+              "and anyone marked No is never contacted.", "",
+              "People rows: we invite that person directly. Company rows: we invite the people listed under 'Who we would "
+              "invite and why', plus any speaker there.",
+              "Within each section, the strongest matches come first."]
+    for line in lines:
         how.append([line])
-    how.column_dimensions["A"].width = 120
-    how["A1"].font = Font(bold=True, size=13)
+    how["A1"].font = Font(bold=True, size=14, color="16233B")
+    how.column_dimensions["A"].width = 140
+    for row in how.iter_rows():
+        row[0].alignment = Alignment(wrap_text=True)
+    wb.active = 1
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -2535,19 +2711,30 @@ def approval_export(cid):
     if isinstance(keys, str):
         keys = [k for k in keys.split(",") if k]
     c, picked = approval_rows(cid, lane, keys)
-    if not picked:
-        return jsonify(error="Nothing to send for approval. Pick leads, or run a search first"), 400
-    blob = build_approval_xlsx(c, lane, picked)
+    sheet, on_list, left_out = approval_split(c, picked)
     stamp = now()
-    for l in picked:
+    for l in on_list:  # on the client's own list: approved already, so they never need to see them again
+        l["approval"] = "yes"
+        l["approval_answered"] = stamp
+        if l["status"] in ("new", "exported", "awaiting"):
+            l["status"] = "approved"
+    if not sheet:
+        save()
+        if on_list:
+            return jsonify(error=f"Nothing to send: {len(on_list)} on {c['name']}'s own list were approved straight away"), 400
+        return jsonify(error="Nothing to send for approval. Pick leads, or run a search first"), 400
+    blob = build_approval_xlsx(c, sheet)
+    for l in sheet:
         if l["status"] in ("new", "exported", "awaiting"):
             l["status"] = "awaiting"
         l["approval_sent"] = stamp
     save()
     safe = re.sub(r"[^A-Za-z0-9]+", "_", c["name"]).strip("_")
-    name = f"{safe}_{'Guests' if lane in PERSON_LANES else 'Companies'}_for_approval_{time.strftime('%Y-%m-%d')}.xlsx"
+    kind = "People_and_Companies" if lane == "all" else "Guests" if lane in PERSON_LANES else "Companies"
+    name = f"{safe}_{kind}_for_approval_{time.strftime('%Y-%m-%d')}.xlsx"
     return Response(blob, mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    headers={"Content-Disposition": f'attachment; filename="{name}"', "X-Count": str(len(picked))})
+                    headers={"Content-Disposition": f'attachment; filename="{name}"', "X-Count": str(len(sheet)),
+                             "X-On-List": str(len(on_list)), "X-Left-Out": str(len(left_out))})
 
 
 def _read_sheet(f):
@@ -2584,6 +2771,8 @@ def approval_upload(cid):
     no_list, yes_cos = [], []
     for r in rows:
         key = (r.get("ref") or "").strip()
+        if not key:
+            continue
         l = leads.get(key)
         if not l:
             out["unknown"] += 1

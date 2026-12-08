@@ -402,6 +402,7 @@ body:not(.running) .log::after{display:none}
       <button class="btn ghost small" id="toNewBtn" title="Move the selected leads back to New, for example after skipping by mistake or to send them for approval again">Back to New</button>
       <button class="btn ghost small" id="reopenBtn" style="display:none" title="Put these back into the flow so they can be written and sent again">Move back to Ready</button>
       <button class="btn ghost small" id="approvalBtn" title="An Excel sheet for the client: every person, why we want to reach out, and proof links, with a Yes or No column">Send for approval</button>
+      <button class="btn ghost small" id="approvalAllBtn" title="One Excel sheet with every new person and company at the score floor or above: people first, then companies. Ticked leads from this tab are not used">Send all for approval</button>
       <label class="btn ghost small" id="approvalUpLabel" title="Upload the approval sheet the client sent back">Upload approvals<input type="file" id="approvalFile" accept=".xlsx,.csv" style="display:none"></label>
       <button class="btn ghost small" id="exportBtn">Export CSV</button>
       <button class="btn dark small" id="findBtn">Find emails</button>
@@ -558,6 +559,9 @@ body:not(.running) .log::after{display:none}
       <h2 style="margin-top:18px">Run log link</h2>
       <p class="sub">A private address with the full logs of the last runs. Paste it to Claude to check speed and cost. Anyone with the link can read the logs, so keep it to yourself.</p>
       <input id="logsUrl" readonly onclick="this.select()" style="width:100%;border:1px solid #DCE2EA;border-radius:10px;padding:9px 10px">
+      <h2 style="margin-top:18px">Lead lookup link</h2>
+      <p class="sub">A private address Claude uses to check if someone is already in the guest finder, for any client: podcast guest, speaker, hiring or lookalike company, their status and if they were contacted. Give it to Claude once. Keep it to yourself.</p>
+      <input id="lookupUrl" readonly onclick="this.select()" style="width:100%;border:1px solid #DCE2EA;border-radius:10px;padding:9px 10px">
       <h2 style="margin-top:18px">Reply alerts</h2>
       <p class="sub">When a lead replies, you get an email saying who they are, whether they are a podcast guest, speaker or hiring company (and the role), why they were picked and what we sent. In Instantly go to Settings, Integrations, Webhooks, add this address and pick the Reply received event. One address works for every client.</p>
       <div class="grid2">
@@ -1075,19 +1079,23 @@ $("#exportBtn").onclick = async () => {
   toast("Exported"); S.sel = new Set(); await loadState(true); loadLeads();
 };
 
-$("#approvalBtn").onclick = async () => {
-  const keys = [...S.sel];
-  const btn = $("#approvalBtn"); btn.disabled = true;
+async function sendForApproval(btn, lane, keys) {
+  btn.disabled = true;
   try {
-    const r = await fetch(`/api/clients/${S.cid}/approval/export`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({lane: S.lane, keys})});
+    const r = await fetch(`/api/clients/${S.cid}/approval/export`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({lane, keys})});
     if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || "Could not make the approval sheet"); }
     const name = (r.headers.get("Content-Disposition") || "").match(/filename="(.+)"/)?.[1] || "for_approval.xlsx";
     const a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob()); a.download = name; a.click();
-    toast(`${plural(+r.headers.get("X-Count") || 0, "lead")} in the approval sheet. They now wait in Awaiting approval until the client answers`);
+    const onList = +r.headers.get("X-On-List") || 0, out = +r.headers.get("X-Left-Out") || 0;
+    toast(`${plural(+r.headers.get("X-Count") || 0, "lead")} in the approval sheet, waiting in Awaiting approval until the client answers`
+      + (onList ? `. ${onList} on ${client()?.name || "the client"}'s own list were approved straight away` : "")
+      + (out ? `. ${out} left out as not a partner type` : ""));
     S.sel = new Set(); await loadState(true); loadLeads();
   } catch (e) { toast(e.message); }
   btn.disabled = false;
-};
+}
+$("#approvalBtn").onclick = () => sendForApproval($("#approvalBtn"), S.lane, [...S.sel]);
+$("#approvalAllBtn").onclick = () => sendForApproval($("#approvalAllBtn"), "all", []);
 $("#approvalFile").onchange = async () => {
   const f = $("#approvalFile").files[0]; if (!f) return;
   const fd = new FormData(); fd.append("file", f);
@@ -1161,6 +1169,7 @@ const NUMS = ["max_search_usd", "weekly_goal_podcast", "weekly_goal_hiring", "ta
 function fillSettings() {
   api("/api/balances").then(showBalances).catch(() => {});
   if (!$("#logsUrl").value) api("/api/logs-url").then(r => { $("#logsUrl").value = r.url; }).catch(() => {});
+  if (!$("#lookupUrl").value) api("/api/lookup-url").then(r => { $("#lookupUrl").value = r.url; }).catch(() => {});
   if (!$("#hookUrl").value) api("/api/hook-url").then(r => { $("#hookUrl").value = r.url; }).catch(() => {});
   const c = client(); if (!c) return;
   $("#s_name").value = c.name; $("#s_summary").value = c.icp.summary || "";
