@@ -2282,6 +2282,34 @@ LOOKUP_STATUS = {"new": "New, not sent yet", "awaiting": "Waiting for client app
                  "exported": "Exported", "skipped": "Skipped"}
 
 
+@app.get("/seen/<token>")
+def seen_list(token):
+    """Everyone a client already has, and every page they were found on, as plain text at the same private address as
+    the lookup. The scheduled lead runs read it once at the start, so they skip known people and pages already read."""
+    if not hmac.compare_digest(token, lookup_token()):
+        return Response("Not found", status=404)
+    want = (request.args.get("client") or "").strip().lower()
+    data = load()
+    cids = [cid for cid, c in data["clients"].items() if not want or c["name"].strip().lower() == want]
+    if not cids:
+        return Response("No client by that name", status=404, mimetype="text/plain")
+    names, pages = {}, set()
+    for cid in cids:
+        for l in data["leads"].get(cid, {}).values():
+            if l.get("lane") in PERSON_LANES and l.get("name"):
+                names.setdefault(norm(l["name"]), f"{l['name']} | {l.get('company', '')}".strip(" |"))
+            for ev in l.get("evidence") or []:
+                if ev.get("url"):
+                    pages.add(ev["url"].split("#")[0])
+        for e in data["contacted"].get(cid, []):
+            if e.get("name"):
+                names.setdefault(e["name"], e["name"] + (f" | {e['company']}" if e.get("company") else ""))
+    out = [f"NAMES ALREADY IN THE GUEST FINDER OR CONTACTED ({len(names)}), one per line as name | firm:"]
+    out += sorted(names.values(), key=str.lower)
+    out += ["", f"SOURCE PAGES ALREADY READ ({len(pages)}):"] + sorted(pages)
+    return Response("\n".join(out), mimetype="text/plain")
+
+
 @app.get("/lookup/<token>")
 def lead_lookup(token):
     """Is this person or company already in the guest finder, for any client? Plain text at a private address,
