@@ -416,7 +416,11 @@ body:not(.running) .log::after{display:none}
       <button class="btn dark small" id="writeBtn">Write emails</button>
       <button class="btn ghost small" id="sendTestBtn" title="Send the ticked leads' written emails to your own inbox through Instantly, so you see exactly what they will get. Nothing goes to the leads">Send to me</button>
       <button class="btn danger small" id="delUpBtn" title="Delete the ticked uploads, or every upload if none are ticked, so you can import the file again" style="display:none">Delete uploads</button>
-      <label class="mut" id="batchWrap" style="display:none;font-size:13px">Batch <input type="number" id="batchN" value="100" min="1" max="2000" style="width:70px"></label>
+      <span id="batchWrap" style="display:none;align-items:center;gap:6px;flex-wrap:wrap">
+        <span class="seg" id="grpBar"></span>
+        <label class="mut" style="font-size:13px">Batch <input type="number" id="batchN" value="100" min="1" max="2000" style="width:70px"></label>
+        <button class="btn ghost small" id="pickBatchBtn" title="Tick the next batch, best scores first, skipping anyone who already has an email written">Select next batch</button>
+      </span>
       <button class="btn small" id="readyBtn" title="Move the ticked uploads you are happy with to Ready to send" style="display:none">Move to Ready to send</button>
       <button class="btn small" id="sendBtn">Send to Instantly</button>
     </div>
@@ -931,7 +935,8 @@ function visibleLeads() {
   // the type, score and partner filters only narrow what is shown; Select all and the buttons work on what is shown
   if (S.q) return S.leads;
   const isP = S.lane !== "hiring";
-  return S.leads.filter(l => (!isP || !S.sub || S.sub === "all" || (S.sub === "pod" ? l.shows : S.sub === "post" ? l.posts : l.events))
+  return S.leads.filter(l => (!isUp() || !S.grp || S.grp === "all" || (l.group || "CPA firms") === S.grp)
+    && (!isP || !S.sub || S.sub === "all" || (S.sub === "pod" ? l.shows : S.sub === "post" ? l.posts : l.events))
     && (!S.minScore || (l.score || 0) >= S.minScore)
     && (isP || !S.co || S.co === "all" || (S.co === "list" ? l.source === "companies" : l.source !== "companies"))
     && (!S.seg || S.seg === "all" || (S.seg === "list" ? onList(l) : S.seg === "other" ? !["partner", "buyer"].includes(l.segment) : l.segment === S.seg)));
@@ -947,7 +952,8 @@ function renderLeads() {
   $("#findBtn").title = n ? "Find verified emails for the selected leads" : "Find verified emails for every new lead in this list";
   $("#sendBtn").textContent = n ? `Send ${n} to Instantly` : "Send to Instantly";
   $("#readyBtn").style.display = isUp() ? "" : "none";
-  $("#batchWrap").style.display = isUp() ? "" : "none";
+  $("#batchWrap").style.display = isUp() ? "inline-flex" : "none";
+  renderGroups();
   $("#delUpBtn").style.display = isUp() ? "" : "none";
   $("#delUpBtn").textContent = n ? `Delete ${n} uploads` : "Delete all uploads";
   $("#sendBtn").style.display = isUp() ? "none" : "";
@@ -1076,6 +1082,22 @@ $("#rescoreBtn").onclick = async () => {
 function isUp() { return S.status === "uploaded" || S.status === "past"; }
 // in Uploaded and Past contacts, with nothing ticked, each button works on the next batch only (best scores first),
 // so credits are spent 100 at a time rather than on the whole list
+// CPA firms, Valuation firms and Lenders buttons in Uploaded and Past contacts
+function renderGroups() {
+  const counts = {};
+  for (const l of S.leads || []) { const g = l.group || "CPA firms"; counts[g] = (counts[g] || 0) + 1; }
+  const groups = ["CPA firms", "Valuation firms", "Lenders"].filter(g => counts[g]);
+  const cur = S.grp && (S.grp === "all" || counts[S.grp]) ? S.grp : "all";
+  $("#grpBar").innerHTML = [["all", "All", (S.leads || []).length], ...groups.map(g => [g, g, counts[g]])]
+    .map(([v, t, n]) => `<button class="btn small ${v === cur ? "" : "ghost"}" data-grp="${esc(v)}">${esc(t)} ${n}</button>`).join(" ");
+  $$("#grpBar [data-grp]").forEach(b => b.onclick = () => { S.grp = b.dataset.grp; S.sel = new Set(); renderLeads(); });
+}
+$("#pickBatchBtn").onclick = () => {
+  const keys = topBatch(visibleLeads().filter(l => !hasDraft(l)));
+  if (!keys.length) return toast("Everyone shown already has an email written");
+  S.sel = new Set(keys); renderLeads();
+  toast(`${plural(keys.length, "lead")} ticked. Press Write emails, then Find emails, then Move to Ready to send`);
+};
 function batchN() { const n = parseInt($("#batchN").value, 10); return n > 0 ? n : 100; }
 function hasEmail(l) { return (l.contacts || []).some(p => p.email); }
 function hasDraft(l) { return (l.contacts || []).some(p => p.draft) || !!l.draft; }
@@ -1083,7 +1105,7 @@ function topBatch(list) { return [...list].sort((a, b) => (b.score || 0) - (a.sc
 function pickedKeys(need) {
   if (S.sel.size || !isUp()) return [...S.sel];
   const v = visibleLeads();
-  if (need === "write") return topBatch(v.filter(l => hasEmail(l) && !hasDraft(l)));
+  if (need === "write") return topBatch(v.filter(l => !hasDraft(l)));
   if (need === "score") return topBatch(v.filter(l => !l.score));
   return topBatch(v);
 }

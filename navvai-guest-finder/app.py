@@ -260,7 +260,7 @@ TG_PRESETS = {
                         "Exit Planning Institute Summit", "XPX Exit Planning Exchange", "ESOP Association Annual Conference",
                         "NCEO Employee Ownership Conference", "M&A Source Conference", "IBBA Conference", "AM&AA Summer Conference",
                         "ACG DealMAX", "ValuSource conference", "BVR Divorce valuation conference", "Women in Valuation conference"],
-        "summary": ("Independent business valuation firms in the US and Canada with 30 or more staff, no upper size limit, like Sun Business Valuations "
+        "summary": ("Independent business valuation firms in the US and Canada with 10 or more staff, no upper size limit, like Sun Business Valuations "
                     "(New Jersey, about 120 QoEs a year), that value operating businesses for business sales and acquisitions, "
                     "SBA lending, shareholder buyouts, buy sell agreements, ESOPs and exit planning. Their clients and lenders ask "
                     "them for quality of earnings, and many have no QoE team, so TradeGauge lets them say yes under their own name. "
@@ -279,7 +279,7 @@ TG_PRESETS = {
                          "financial due diligence"],
         "exclude": TG_EXCLUDE + ["real estate appraisal", "real estate appraiser", "residential appraisal",
                                  "equipment appraisal", "personal property appraisal"],
-        "min_employees": 30, "max_employees": 0,
+        "min_employees": 10, "max_employees": 0,
         "lookalike_seeds": ["Sun Business Valuations (sunbusinessvaluations.com)"],
     },
 }
@@ -295,7 +295,7 @@ PRESET_STATE = ("source_map", "found_companies", "company_queries_used")
 def tradegauge_presets_v1():
     """TradeGauge: two hard coded ICPs, CPA firms and valuation firms, picked with a button before each run."""
     data = load()
-    if data.get("tradegauge_presets_v4") == 1:
+    if data.get("tradegauge_presets_v5") == 1:
         return
     for c in data["clients"].values():
         if c["name"].strip().lower() == "tradegauge":
@@ -308,7 +308,7 @@ def tradegauge_presets_v1():
             icp["min_employees"] = 30
             icp["max_employees"] = 0
             icp["exclude"] = list(dict.fromkeys([x for x in (icp.get("exclude") or []) if x not in TG_REOPENED] + TG_EXCLUDE))
-    data["tradegauge_presets_v4"] = 1
+    data["tradegauge_presets_v5"] = 1
     save()
 
 
@@ -3469,6 +3469,12 @@ def do_find_emails(cid, lane, keys):
                 tally[c.get("provider", "Anymailfinder")] = tally.get(c.get("provider", "Anymailfinder"), 0) + 1
             fresh = [c for c in contacts if c["email"] not in idx["email"]]
             skipped += len(contacts) - len(fresh)
+            # an invite written before the email was found moves onto the person it was written for
+            early = next((p.get("draft") for p in l.get("contacts", []) if not p.get("email") and p.get("draft")), None)
+            if early and fresh:
+                same = [c for c in fresh if norm(c.get("name", "")) == norm(l.get("name", ""))] or fresh[:1]
+                if not same[0].get("draft"):
+                    same[0]["draft"] = early
             l["contacts"] = fresh
             if l["status"] != "uploaded" or not fresh:
                 l["status"] = "ready" if fresh else "no_email"  # uploads with a new email stay in Uploaded for review
@@ -3666,7 +3672,13 @@ def write_emails_into(cid, lane, keys, log):
     if True:
         c = load()["clients"][cid]
         # writing is harmless, so sent leads can be drafted too, to preview the wording
-        rows = [l for l in _pick(cid, lane, keys, ("ready",)) if l.get("contacts") and l["status"] in ("ready", "contacted", "uploaded")]
+        rows = _pick(cid, lane, keys, ("ready",))
+        # an upload can be written before its email is found: the invite is kept on a stand in contact and moved
+        # onto the real one when Find emails runs, so D can write a batch first and pay for emails second
+        for l in rows:
+            if not l.get("contacts") and l["status"] == "uploaded" and l.get("name"):
+                l["contacts"] = [{"email": "", "name": l["name"], "title": l.get("title", ""), "provider": "Pending"}]
+        rows = [l for l in rows if l.get("contacts") and l["status"] in ("ready", "contacted", "uploaded")]
         # only people with no email written yet, or still on the standard one, so nothing is paid for twice
         # and an edited email is never overwritten
         jobs = [(l, p) for l in rows for p in l["contacts"]
