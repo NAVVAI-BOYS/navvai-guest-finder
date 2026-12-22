@@ -2415,7 +2415,16 @@ def import_rows(cid, rows, source_name):
         }
         g = lead["imported"]["group"].lower()
         if g:
-            lead["group"] = "Valuation firms" if "valuation" in g or lead["firm_type"].lower() == "valuation" else "CPA firms"
+            lead["group"] = ("Valuation firms" if "valuation" in g or lead["firm_type"].lower() == "valuation"
+                             else "Lenders" if "lender" in g else "CPA firms")
+        # a file that already has a good email (e.g. an old Instantly export) skips Find emails and its credits
+        email = _col(raw, "email", "email_address", "work_email").lower()
+        if email and "@" in email and email not in idx["email"]:
+            lead["contacts"] = [{"email": email, "name": name, "title": lead["title"], "provider": "Imported"}]
+            lead["status"] = "ready"
+        # people emailed before from another campaign: Instantly must not skip them as already in the workspace
+        if _col(raw, "recontact").lower() in ("yes", "y", "true", "1"):
+            lead["recontact"] = True
         leads[key] = lead
         known.setdefault(norm(name), []).append((norm_company(company), domain))
         added.append(lead)
@@ -3867,7 +3876,7 @@ def send_ready(cid):
             try:
                 sources.instantly_add_lead(key, campaign, {"email": p["email"], "first_name": first, "last_name": last,
                                                            "company_name": l.get("company", ""), "website": l.get("domain", ""),
-                                                           **extra})
+                                                           "skip_if_in_workspace": not l.get("recontact"), **extra})
             except sources.SourceError as e:
                 failed.append({"email": p["email"], "error": str(e)[:160]})
                 if alerts.check("Instantly", e):
