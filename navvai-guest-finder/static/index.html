@@ -416,6 +416,7 @@ body:not(.running) .log::after{display:none}
       <button class="btn dark small" id="writeBtn">Write emails</button>
       <button class="btn ghost small" id="sendTestBtn" title="Send the ticked leads' written emails to your own inbox through Instantly, so you see exactly what they will get. Nothing goes to the leads">Send to me</button>
       <button class="btn danger small" id="delUpBtn" title="Delete the ticked uploads, or every upload if none are ticked, so you can import the file again" style="display:none">Delete uploads</button>
+      <label class="mut" id="batchWrap" style="display:none;font-size:13px">Batch <input type="number" id="batchN" value="100" min="1" max="2000" style="width:70px"></label>
       <button class="btn small" id="readyBtn" title="Move the ticked uploads you are happy with to Ready to send" style="display:none">Move to Ready to send</button>
       <button class="btn small" id="sendBtn">Send to Instantly</button>
     </div>
@@ -946,6 +947,7 @@ function renderLeads() {
   $("#findBtn").title = n ? "Find verified emails for the selected leads" : "Find verified emails for every new lead in this list";
   $("#sendBtn").textContent = n ? `Send ${n} to Instantly` : "Send to Instantly";
   $("#readyBtn").style.display = isUp() ? "" : "none";
+  $("#batchWrap").style.display = isUp() ? "" : "none";
   $("#delUpBtn").style.display = isUp() ? "" : "none";
   $("#delUpBtn").textContent = n ? `Delete ${n} uploads` : "Delete all uploads";
   $("#sendBtn").style.display = isUp() ? "none" : "";
@@ -1060,7 +1062,7 @@ $("#reopenBtn").onclick = async () => {
 $("#findBtn").onclick = async () => {
   if (!S.sources.emails) return toast("Add ANYMAILFINDER_API_KEY in Render to find emails here, or use Export CSV");
   try {
-    await api(`/api/clients/${S.cid}/find-emails`, {method: "POST", json: {lane: S.lane, keys: isUp() && !S.sel.size ? visibleLeads().filter(l => !(l.contacts || []).some(p => p.email)).map(l => l.key) : [...S.sel]}});
+    await api(`/api/clients/${S.cid}/find-emails`, {method: "POST", json: {lane: S.lane, keys: isUp() && !S.sel.size ? topBatch(visibleLeads().filter(l => !hasEmail(l))) : [...S.sel]}});
     S.sel = new Set(); startSide("Finding emails");
   } catch (e) { toast(e.message); }
 };
@@ -1072,7 +1074,19 @@ $("#rescoreBtn").onclick = async () => {
 };
 // in Uploaded, buttons with nothing ticked act on every upload shown
 function isUp() { return S.status === "uploaded" || S.status === "past"; }
-function pickedKeys() { return S.sel.size || !isUp() ? [...S.sel] : visibleLeads().map(l => l.key); }
+// in Uploaded and Past contacts, with nothing ticked, each button works on the next batch only (best scores first),
+// so credits are spent 100 at a time rather than on the whole list
+function batchN() { const n = parseInt($("#batchN").value, 10); return n > 0 ? n : 100; }
+function hasEmail(l) { return (l.contacts || []).some(p => p.email); }
+function hasDraft(l) { return (l.contacts || []).some(p => p.draft) || !!l.draft; }
+function topBatch(list) { return [...list].sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, batchN()).map(l => l.key); }
+function pickedKeys(need) {
+  if (S.sel.size || !isUp()) return [...S.sel];
+  const v = visibleLeads();
+  if (need === "write") return topBatch(v.filter(l => hasEmail(l) && !hasDraft(l)));
+  if (need === "score") return topBatch(v.filter(l => !l.score));
+  return topBatch(v);
+}
 $("#delUpBtn").onclick = async () => {
   const every = !S.sel.size;
   const tabName = S.status === "past" ? "Past contacts" : "Uploaded";
@@ -1083,16 +1097,17 @@ $("#delUpBtn").onclick = async () => {
   } catch (e) { toast(e.message); }
 };
 $("#readyBtn").onclick = async () => {
-  if (!S.sel.size) return toast("Tick the uploads you are happy with first");
+  const keys = S.sel.size ? [...S.sel] : topBatch(visibleLeads().filter(l => hasEmail(l) && hasDraft(l)));
+  if (!keys.length) return toast("Nothing ready to move yet: find emails and write emails for this batch first");
   try {
-    const r = await api(`/api/clients/${S.cid}/leads/to-ready`, {method: "POST", json: {keys: [...S.sel]}});
+    const r = await api(`/api/clients/${S.cid}/leads/to-ready`, {method: "POST", json: {keys}});
     toast(`${plural(r.moved, "lead")} moved to Ready to send` + (r.no_email ? `. ${r.no_email} still need an email: press Find emails first` : ""));
     S.sel = new Set(); await loadState(true); loadLeads();
   } catch (e) { toast(e.message); }
 };
 $("#writeBtn").onclick = async () => {
   try {
-    await api(`/api/clients/${S.cid}/write-emails`, {method: "POST", json: {lane: S.lane, keys: pickedKeys()}});
+    await api(`/api/clients/${S.cid}/write-emails`, {method: "POST", json: {lane: S.lane, keys: pickedKeys("write")}});
     S.sel = new Set(); startSide("Writing emails");
   } catch (e) { toast(e.message); }
 };
