@@ -1436,8 +1436,9 @@ def public_client(c):
     for l in leads.values():
         # companies found in bulk share the hiring list, but get their own count for their own card
         lane = "companies" if l.get("source") == "companies" else l["lane"]
-        counts.setdefault(lane, {}).setdefault(l["status"], 0)
-        counts[lane][l["status"]] += 1
+        st = tab_of(l)
+        counts.setdefault(lane, {}).setdefault(st, 0)
+        counts[lane][st] += 1
     return {"id": c["id"], "name": c["name"], "icp": c["icp"], "last_run": c.get("last_run", ""), "website": c.get("website", ""),
             "instantly": {"has_key": bool(key) or bool(os.environ.get("INSTANTLY_API_KEY")),
                           "key_hint": ("..." + key[-4:]) if key else ("from Render" if os.environ.get("INSTANTLY_API_KEY") else ""),
@@ -2385,6 +2386,29 @@ def import_rows(cid, rows, source_name):
         seen.add(key)
         same_firm = [h for h in known.get(norm(name), [])
                      if (not h[0] and not h[1]) or (company and h[0] == norm_company(company)) or (domain and h[1] == domain)]
+        old = leads.get(key)
+        if old and old.get("source") == "import" and old.get("status") == "uploaded":
+            # the same person imported again: fill in what the new file adds (talk, podcast, opening line, email)
+            # and keep what was there, including any score or written email
+            eng = _col(raw, "engagement", "engagement_name")
+            if eng and not old.get("evidence"):
+                topic, date, url = _col(raw, "topic", "talk_topic"), _col(raw, "engagement_date"), _col(raw, "source_url", "source")
+                label = eng + (f" on {topic}" if topic and topic.lower() not in eng.lower() else "")
+                kind = _engagement_kind(label)
+                old["evidence"] = [{"label": label, "url": url, "date": date, "kind": kind}]
+                old["last_seen"] = date
+                old["shows"], old["events"], old["posts"] = int(kind == "guest"), int(kind == "event"), int(kind == "article")
+            for f, cols in (("opening_line", ("opening_line",)), ("send_after", ("send_after",)), ("recency", ("recency",)),
+                            ("title", ("title",)), ("domain", ("domain", "website"))):
+                v = _col(raw, *cols)
+                if v and not old.get(f):
+                    old[f] = norm_domain(v) if f == "domain" else v
+            email = _col(raw, "email", "email_address", "work_email").lower()
+            if email and "@" in email and not any(p.get("email") for p in old.get("contacts", [])):
+                old["contacts"] = [{"email": email, "name": old["name"], "title": old.get("title", ""), "provider": "Imported"}]
+            old["updated"] = now()
+            skipped["updated, already uploaded"] = skipped.get("updated, already uploaded", 0) + 1
+            continue
         if key in leads or same_firm:
             skipped["already in the guest finder"] += 1
             continue
@@ -2434,6 +2458,12 @@ def import_rows(cid, rows, source_name):
     return {"added": len(added), "skipped": skipped,
             "preview": [{"name": l["name"], "title": l["title"], "company": l["company"], "group": l["imported"]["group"]}
                         for l in added[:8]]}
+
+
+def tab_of(l):
+    """Which list a lead shows in: uploads from earlier campaigns (recontacts) get their own Past contacts tab,
+    apart from the scheduled runs' uploads."""
+    return "past" if l["status"] == "uploaded" and l.get("recontact") else l["status"]
 
 
 def score_uploaded(cid, keys):
@@ -2648,7 +2678,7 @@ def get_leads(cid):
     client_or_404(cid)
     lane = request.args.get("lane", "podcast")
     status = request.args.get("status", "new")
-    rows = [l for l in load()["leads"].get(cid, {}).values() if l["lane"] == lane and (status == "all" or l["status"] == status)]
+    rows = [l for l in load()["leads"].get(cid, {}).values() if l["lane"] == lane and (status == "all" or tab_of(l) == status)]
     rows.sort(key=lambda x: (x.get("score", 0), x.get("shows", 0) or x.get("open_roles", 0)), reverse=True)
     return jsonify(leads=rows)
 
@@ -3677,6 +3707,27 @@ def do_rescore(cid, lane, keys):
         log(f"Stopped: {e}")
     finally:
         RUNS[side(cid)]["running"] = False
+
+
+@app.post("/api/clients/<cid>/leads/delete-uploaded")
+def delete_uploaded(cid):
+    """Delete uploaded leads (the ticked ones, or every upload when all is true), so a file can be imported again.
+    Only leads still in Uploaded can be deleted; anything moved on or sent is kept."""
+    client_or_404(cid)
+    body = request.get_json(silent=True) or {}
+    keys, every = body.get("keys") or [], bool(body.get("all"))
+    if not keys and not every:
+        return jsonify(error="Tick the uploads to delete first"), 400
+    if RUNS.get(side(cid), {}).get("running"):
+        return jsonify(error="Wait for the scoring or email job on this client to finish first"), 409
+    data = load()
+    leads = data["leads"].get(cid, {})
+    tab = body.get("tab") or "uploaded"
+    gone = [k for k, l in leads.items() if l["status"] == "uploaded" and ((every and tab_of(l) == tab) or k in keys)]
+    for k in gone:
+        del leads[k]
+    save()
+    return jsonify(deleted=len(gone))
 
 
 @app.post("/api/clients/<cid>/leads/to-ready")
