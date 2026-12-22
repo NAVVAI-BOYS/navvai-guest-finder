@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import threading
 import time
 import re
 import urllib.error
@@ -64,9 +65,33 @@ def fetch_json(url, data=None, headers=None, timeout=20):
 
 # ---------------------------------------------------------------- podcasts
 
+_APPLE_LOCK = threading.Lock()
+_APPLE_LAST = [0.0]
+APPLE_GAP = float(os.environ.get("APPLE_GAP", "3.5"))  # Apple allows about 20 searches a minute from one server
+
+
+def apple_json(url):
+    """Apple's search, one call at a time with a gap between calls, and a wait and retry when Apple says slow down
+    (429 or 403), so a run no longer loses its podcast searches to rate limits."""
+    waits = [15, 45, 90]
+    for attempt in range(len(waits) + 1):
+        with _APPLE_LOCK:
+            gap = _APPLE_LAST[0] + APPLE_GAP - time.time()
+            if gap > 0:
+                time.sleep(gap)
+            _APPLE_LAST[0] = time.time()
+        try:
+            return fetch_json(url)
+        except SourceError as e:
+            if attempt < len(waits) and any(c in str(e) for c in ("429", "403", "Too Many")):
+                time.sleep(waits[attempt])
+                continue
+            raise
+
+
 def search_shows(term, country="us", limit=40):
     q = urllib.parse.urlencode({"media": "podcast", "term": term, "country": country, "limit": limit})
-    data = fetch_json(f"https://itunes.apple.com/search?{q}")
+    data = apple_json(f"https://itunes.apple.com/search?{q}")
     shows = []
     for r in data.get("results", []):
         if r.get("feedUrl"):
@@ -84,7 +109,7 @@ def search_episodes(term, country="us", limit=200):
     """Apple's episode search: episodes whose title or notes match the topic, across every show. Free, no key."""
     q = urllib.parse.urlencode({"media": "podcast", "entity": "podcastEpisode", "term": term, "country": country,
                                 "limit": limit})
-    data = fetch_json(f"https://itunes.apple.com/search?{q}")
+    data = apple_json(f"https://itunes.apple.com/search?{q}")
     eps = []
     for r in data.get("results", []):
         if r.get("kind") not in (None, "podcast-episode") and r.get("wrapperType") not in (None, "podcastEpisode"):

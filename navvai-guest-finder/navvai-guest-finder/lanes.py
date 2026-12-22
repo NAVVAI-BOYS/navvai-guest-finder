@@ -631,8 +631,21 @@ class SpeakerSearch:
         icp, year = self.icp, dt.date.today().year
         smap = source_map(icp, log) if os.environ.get("SOURCE_MAP", "1") == "1" else (icp.get("source_map") or {})
         topics = (icp.get("podcast_topics") or [])[:8]
-        named = [("event", ev, "", "", f'"{ev}" speakers {year}') for ev in smap.get("events") or []]
-        named += [("event", ev, "", "", f'"{ev}" {year} agenda speakers') for ev in (smap.get("events") or [])[:10]]
+        # the client's own named events (hard coded for TradeGauge) plus the mapped ones, started at a different point
+        # each day so back to back runs do not read the same agendas first
+        evs = list(dict.fromkeys((icp.get("event_names") or []) + (smap.get("events") or [])))
+        if evs:
+            k = dt.date.today().toordinal() * 7 % len(evs)
+            evs = evs[k:] + evs[:k]
+        nxt = year + 1 if dt.date.today().month >= 10 else year
+        words = ["speakers", "agenda speakers", "session presenters", "faculty", "panel speakers"]
+        named = []
+        for i, ev in enumerate(evs):
+            w = words[(dt.date.today().toordinal() + i) % len(words)]
+            named.append(("event", ev, "", "", f'"{ev}" {w} {year}'))
+            if nxt != year:
+                named.append(("event", ev, "", "", f'"{ev}" {nxt} {w}'))
+        named += [("event", ev, "", "", f'"{ev}" {year} agenda speakers') for ev in evs[:10]]
         # the client's list plus companies the companies lane found: anyone at them who shows up anywhere in media
         targets = [re.sub(r"\s*\([^)]*\)\s*$", "", t).strip()
                    for t in list(dict.fromkeys((icp.get("target_companies") or []) + (icp.get("found_companies") or [])[::-1]))]

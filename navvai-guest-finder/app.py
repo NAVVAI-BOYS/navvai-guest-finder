@@ -236,11 +236,30 @@ TG_PRESETS = {
         "hiring_roles": ["quality of earnings", "transaction advisory", "financial due diligence", "due diligence senior",
                          "deal advisory", "qoe manager"],
         "exclude": TG_EXCLUDE, "min_employees": 30, "max_employees": 0,
+        "event_names": ["AICPA ENGAGE", "AICPA Forensic and Valuation Services Conference", "AICPA Advanced Accounting and Auditing",
+                        "ACG DealMAX", "ACG InterGrowth", "XPX Exit Planning Exchange", "Exit Planning Institute Summit",
+                        "AM&AA Summer Conference", "AM&AA Winter Conference", "M&A Source Conference", "NACVA Annual Conference",
+                        "CalCPA conference", "NYSSCPA conference", "TXCPA conference", "FICPA conference", "Illinois CPA Society conference",
+                        "PICPA conference", "MACPA conference", "NCACPA conference", "GSCPA conference", "OSCPA conference",
+                        "VSCPA conference", "MNCPA conference", "Michigan Association of CPAs conference", "Ohio Society of CPAs conference",
+                        "Colorado Society of CPAs conference", "Washington Society of CPAs conference", "Massachusetts Society of CPAs conference",
+                        "New Jersey Society of CPAs conference", "Indiana CPA Society conference", "Missouri Society of CPAs conference",
+                        "CPA Canada conference", "CPA Ontario conference", "Accounting Today conference", "Transaction Advisory Summit",
+                        "Leading Edge Alliance conference", "BDO Alliance conference", "PrimeGlobal conference", "Allinial Global conference",
+                        "NAGGL Annual Conference", "Coleman SBA conference", "Axial webinar", "Divestopedia webinar"],
         "lookalike_seeds": ["SC&H Group (schgroup.com)", "Miller Cooper (millercooper.com)",
                             "Baker Newman Noyes (bnncpa.com)", "GHJ (ghjadvisors.com)"],
     },
     "valuation": {
         "label": "Valuation firms",
+        "event_names": ["NACVA Annual Conference", "NACVA Business Valuation and Financial Litigation Super Conference",
+                        "American Society of Appraisers Business Valuation Conference", "ASA International Appraisers Conference",
+                        "AICPA Forensic and Valuation Services Conference", "CBV Institute Business Valuation Conference",
+                        "BVR webinar business valuation", "Business Valuation Resources conference", "NAGGL Annual Conference",
+                        "NAGGL Fall Conference", "Coleman SBA conference", "SBA lending conference speakers", "NAGGL regional SBA conference",
+                        "Exit Planning Institute Summit", "XPX Exit Planning Exchange", "ESOP Association Annual Conference",
+                        "NCEO Employee Ownership Conference", "M&A Source Conference", "IBBA Conference", "AM&AA Summer Conference",
+                        "ACG DealMAX", "ValuSource conference", "BVR Divorce valuation conference", "Women in Valuation conference"],
         "summary": ("Independent business valuation firms in the US and Canada with 30 or more staff, no upper size limit, like Sun Business Valuations "
                     "(New Jersey, about 120 QoEs a year), that value operating businesses for business sales and acquisitions, "
                     "SBA lending, shareholder buyouts, buy sell agreements, ESOPs and exit planning. Their clients and lenders ask "
@@ -276,7 +295,7 @@ PRESET_STATE = ("source_map", "found_companies", "company_queries_used")
 def tradegauge_presets_v1():
     """TradeGauge: two hard coded ICPs, CPA firms and valuation firms, picked with a button before each run."""
     data = load()
-    if data.get("tradegauge_presets_v3") == 1:
+    if data.get("tradegauge_presets_v4") == 1:
         return
     for c in data["clients"].values():
         if c["name"].strip().lower() == "tradegauge":
@@ -289,7 +308,7 @@ def tradegauge_presets_v1():
             icp["min_employees"] = 30
             icp["max_employees"] = 0
             icp["exclude"] = list(dict.fromkeys([x for x in (icp.get("exclude") or []) if x not in TG_REOPENED] + TG_EXCLUDE))
-    data["tradegauge_presets_v3"] = 1
+    data["tradegauge_presets_v4"] = 1
     save()
 
 
