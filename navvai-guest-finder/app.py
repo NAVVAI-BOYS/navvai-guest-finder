@@ -2411,7 +2411,8 @@ def import_rows(cid, rows, source_name):
             # where the lead came from; the job ad stays here and never reaches the email writer
             "imported": {"group": _col(raw, "group"), "file": source_name, "date": today,
                          "job_title": _col(raw, "job_title"), "job_url": _col(raw, "job_url")},
-            "status": "new", "first_seen": now(), "updated": now(), "notes": "",
+            # imports wait in Uploaded: scored, emails found and written there, then moved to Ready to send by hand
+            "status": "uploaded", "first_seen": now(), "updated": now(), "notes": "",
         }
         g = lead["imported"]["group"].lower()
         if g:
@@ -2421,7 +2422,6 @@ def import_rows(cid, rows, source_name):
         email = _col(raw, "email", "email_address", "work_email").lower()
         if email and "@" in email and email not in idx["email"]:
             lead["contacts"] = [{"email": email, "name": name, "title": lead["title"], "provider": "Imported"}]
-            lead["status"] = "ready"
         # people emailed before from another campaign: Instantly must not skip them as already in the workspace
         if _col(raw, "recontact").lower() in ("yes", "y", "true", "1"):
             lead["recontact"] = True
@@ -2429,9 +2429,19 @@ def import_rows(cid, rows, source_name):
         known.setdefault(norm(name), []).append((norm_company(company), domain))
         added.append(lead)
     save()
+    if added:
+        threading.Thread(target=score_uploaded, args=(cid, [l["key"] for l in added]), daemon=True).start()
     return {"added": len(added), "skipped": skipped,
             "preview": [{"name": l["name"], "title": l["title"], "company": l["company"], "group": l["imported"]["group"]}
                         for l in added[:8]]}
+
+
+def score_uploaded(cid, keys):
+    """Score freshly imported leads against the client's ICP, in the background, in batches of 200."""
+    for i in range(0, len(keys), 200):
+        while RUNS.get(side(cid), {}).get("running"):
+            time.sleep(20)  # wait for any email job on this client to finish
+        do_rescore(cid, "podcast", keys[i:i + 200])
 
 
 def _rows_from_request():
@@ -3396,7 +3406,8 @@ def do_find_emails(cid, lane, keys):
             fresh = [c for c in contacts if c["email"] not in idx["email"]]
             skipped += len(contacts) - len(fresh)
             l["contacts"] = fresh
-            l["status"] = "ready" if fresh else "no_email"
+            if l["status"] != "uploaded" or not fresh:
+                l["status"] = "ready" if fresh else "no_email"  # uploads with a new email stay in Uploaded for review
             got += 1 if fresh else 0
         save()
         if busy["n"]:
@@ -3591,7 +3602,7 @@ def write_emails_into(cid, lane, keys, log):
     if True:
         c = load()["clients"][cid]
         # writing is harmless, so sent leads can be drafted too, to preview the wording
-        rows = [l for l in _pick(cid, lane, keys, ("ready",)) if l.get("contacts") and l["status"] in ("ready", "contacted")]
+        rows = [l for l in _pick(cid, lane, keys, ("ready",)) if l.get("contacts") and l["status"] in ("ready", "contacted", "uploaded")]
         # only people with no email written yet, or still on the standard one, so nothing is paid for twice
         # and an edited email is never overwritten
         jobs = [(l, p) for l in rows for p in l["contacts"]
@@ -3645,7 +3656,7 @@ def do_rescore(cid, lane, keys):
     try:
         c = load()["clients"][cid]
         rows = [l for l in _pick(cid, lane, keys, ("new", "ready", "no_email", "awaiting", "approved"))
-                if l["status"] in ("new", "ready", "no_email", "awaiting", "approved")]
+                if l["status"] in ("new", "ready", "no_email", "awaiting", "approved", "uploaded")]
         log(f"Rescoring {plural_s(len(rows), 'lead')} with the current scoring and ICP")
         before = {l["key"]: l.get("score") for l in rows}
         for l in rows:
@@ -3666,6 +3677,29 @@ def do_rescore(cid, lane, keys):
         log(f"Stopped: {e}")
     finally:
         RUNS[side(cid)]["running"] = False
+
+
+@app.post("/api/clients/<cid>/leads/to-ready")
+def uploads_to_ready(cid):
+    """Move reviewed uploads to Ready to send. Only leads with an email can move; the rest stay in Uploaded."""
+    client_or_404(cid)
+    keys = (request.get_json(silent=True) or {}).get("keys") or []
+    if not keys:
+        return jsonify(error="Tick the uploaded leads you are happy with first"), 400
+    data = load()
+    leads = data["leads"].get(cid, {})
+    moved = no_email = 0
+    for k in keys:
+        l = leads.get(k)
+        if not l or l["status"] != "uploaded":
+            continue
+        if any(p.get("email") for p in l.get("contacts", [])):
+            l["status"], l["updated"] = "ready", now()
+            moved += 1
+        else:
+            no_email += 1
+    save()
+    return jsonify(moved=moved, no_email=no_email)
 
 
 @app.post("/api/clients/<cid>/leads/reopen")

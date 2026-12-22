@@ -415,6 +415,7 @@ body:not(.running) .log::after{display:none}
 <button class="btn small ghost" id="likeBtn" type="button" title="Find more companies like the selected ones, or like any you type in">Find lookalikes</button><button class="btn ghost small" id="rescoreBtn" title="Score these leads again with the current scoring and ICP">Rescore</button>
       <button class="btn dark small" id="writeBtn">Write emails</button>
       <button class="btn ghost small" id="sendTestBtn" title="Send the ticked leads' written emails to your own inbox through Instantly, so you see exactly what they will get. Nothing goes to the leads">Send to me</button>
+      <button class="btn small" id="readyBtn" title="Move the ticked uploads you are happy with to Ready to send" style="display:none">Move to Ready to send</button>
       <button class="btn small" id="sendBtn">Send to Instantly</button>
     </div>
     <div class="leads" id="leads"></div>
@@ -838,7 +839,7 @@ function pollRun() {
 }
 
 // ---------------------------------------------------------------- leads
-const FILTERS = [["new", "New"], ["awaiting", "Awaiting approval"], ["approved", "Approved"], ["ready", "Ready to send"], ["no_email", "No email found"], ["contacted", "Sent"], ["exported", "Exported"], ["skipped", "Skipped"], ["all", "All"]];
+const FILTERS = [["new", "New"], ["uploaded", "Uploaded"], ["awaiting", "Awaiting approval"], ["approved", "Approved"], ["ready", "Ready to send"], ["no_email", "No email found"], ["contacted", "Sent"], ["exported", "Exported"], ["skipped", "Skipped"], ["all", "All"]];
 function leadType(l) {
   if (l.lane === "hiring") return l.source === "companies" ? ["Company in the ICP", "t-hire"] : ["Hiring company", "t-hire"];
   const parts = [l.shows ? "Podcast guest" : "", l.events ? "speaker" : "", l.posts ? "in the media" : ""].filter(Boolean);
@@ -920,7 +921,7 @@ async function loadLeads() {
 }
 
 function band(sc) { return sc >= 9 ? "s9" : sc >= 8 ? "s8" : sc >= 7 ? "s7" : "s0"; }
-const STATUS = {new: "New", awaiting: "Awaiting approval", approved: "Approved", ready: "Ready to send", no_email: "No email found", contacted: "Sent", exported: "Exported", skipped: "Skipped"};
+const STATUS = {new: "New", uploaded: "Uploaded", awaiting: "Awaiting approval", approved: "Approved", ready: "Ready to send", no_email: "No email found", contacted: "Sent", exported: "Exported", skipped: "Skipped"};
 
 function onList(l) { return (l.score_reasons || []).some(r => r.label === "On the client's target list"); }
 
@@ -943,6 +944,8 @@ function renderLeads() {
   $("#findBtn").textContent = n ? `Find emails (${n})` : "Find emails";
   $("#findBtn").title = n ? "Find verified emails for the selected leads" : "Find verified emails for every new lead in this list";
   $("#sendBtn").textContent = n ? `Send ${n} to Instantly` : "Send to Instantly";
+  $("#readyBtn").style.display = S.status === "uploaded" ? "" : "none";
+  $("#sendBtn").style.display = S.status === "uploaded" ? "none" : "";
   $("#sendBtn").title = n ? "Send the selected leads" : "Send every lead that is ready";
   $("#exportBtn").textContent = n ? `Export (${n})` : "Export CSV";
   $("#approvalBtn").textContent = n ? `Send ${n} for approval` : "Send for approval";
@@ -1054,19 +1057,29 @@ $("#reopenBtn").onclick = async () => {
 $("#findBtn").onclick = async () => {
   if (!S.sources.emails) return toast("Add ANYMAILFINDER_API_KEY in Render to find emails here, or use Export CSV");
   try {
-    await api(`/api/clients/${S.cid}/find-emails`, {method: "POST", json: {lane: S.lane, keys: [...S.sel]}});
+    await api(`/api/clients/${S.cid}/find-emails`, {method: "POST", json: {lane: S.lane, keys: S.status === "uploaded" && !S.sel.size ? visibleLeads().filter(l => !(l.contacts || []).some(p => p.email)).map(l => l.key) : [...S.sel]}});
     S.sel = new Set(); startSide("Finding emails");
   } catch (e) { toast(e.message); }
 };
 $("#rescoreBtn").onclick = async () => {
   try {
-    await api(`/api/clients/${S.cid}/rescore`, {method: "POST", json: {lane: S.lane, keys: [...S.sel]}});
+    await api(`/api/clients/${S.cid}/rescore`, {method: "POST", json: {lane: S.lane, keys: pickedKeys()}});
     S.sel = new Set(); startSide("Rescoring");
+  } catch (e) { toast(e.message); }
+};
+// in Uploaded, buttons with nothing ticked act on every upload shown
+function pickedKeys() { return S.sel.size || S.status !== "uploaded" ? [...S.sel] : visibleLeads().map(l => l.key); }
+$("#readyBtn").onclick = async () => {
+  if (!S.sel.size) return toast("Tick the uploads you are happy with first");
+  try {
+    const r = await api(`/api/clients/${S.cid}/leads/to-ready`, {method: "POST", json: {keys: [...S.sel]}});
+    toast(`${plural(r.moved, "lead")} moved to Ready to send` + (r.no_email ? `. ${r.no_email} still need an email: press Find emails first` : ""));
+    S.sel = new Set(); await loadState(true); loadLeads();
   } catch (e) { toast(e.message); }
 };
 $("#writeBtn").onclick = async () => {
   try {
-    await api(`/api/clients/${S.cid}/write-emails`, {method: "POST", json: {lane: S.lane, keys: [...S.sel]}});
+    await api(`/api/clients/${S.cid}/write-emails`, {method: "POST", json: {lane: S.lane, keys: pickedKeys()}});
     S.sel = new Set(); startSide("Writing emails");
   } catch (e) { toast(e.message); }
 };
