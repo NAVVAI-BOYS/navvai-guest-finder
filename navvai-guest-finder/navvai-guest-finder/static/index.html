@@ -70,6 +70,11 @@ main{max-width:1240px;width:100%;margin:0 auto;padding:18px 24px 60px}
 .lane.on h2 .dot{background:var(--orange)}
 .lane p{margin:4px 0 14px;color:var(--muted);font-size:14px}
 .runrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.presetbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 14px}
+.presetbar b{font-size:14px}
+.presetbar .btn{min-width:150px}
+.presetbar .btn.ghost{opacity:.85}
+.presetbar .mut{font-size:13px;flex-basis:100%}
 .runrow label{font-weight:700;font-size:14px;display:flex;gap:6px;align-items:center}
 .runrow select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;font-weight:700}
 .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:14px}
@@ -358,6 +363,7 @@ body:not(.running) .log::after{display:none}
   </div>
 
   <section class="view on" id="v-leads">
+    <div class="presetbar" id="presetBar" style="display:none"></div>
     <div class="lanes">
       <div class="lane on" data-lane="podcast">
         <h2><span class="dot"></span><span class="lico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/></svg></span>Podcast guests and speakers</h2>
@@ -441,6 +447,15 @@ body:not(.running) .log::after{display:none}
   </section>
 
   <section class="view" id="v-upload">
+    <div class="card">
+      <h2>Import leads from a file</h2>
+      <p class="sub">For lead files made outside the app, such as the TradeGauge scheduled runs. Needs a name and a firm or domain on each row. People already in the guest finder at the same firm, or already contacted, are left out. The rest join the lead list, ready for Find emails, Write emails and Send.</p>
+      <div class="toolbar">
+        <input type="file" id="imFile" accept=".csv">
+        <button class="btn" id="imBtn">Import leads</button>
+      </div>
+      <div id="imResult"></div>
+    </div>
     <div class="card">
       <h2>Upload a file with emails</h2>
       <p class="sub">Only needed if you find emails outside the app. Any CSV with an email column works. Anyone already contacted is taken out before it goes to Instantly.</p>
@@ -562,6 +577,9 @@ body:not(.running) .log::after{display:none}
       <h2 style="margin-top:18px">Lead lookup link</h2>
       <p class="sub">A private address Claude uses to check if someone is already in the guest finder, for any client: podcast guest, speaker, hiring or lookalike company, their status and if they were contacted. Give it to Claude once. Keep it to yourself.</p>
       <input id="lookupUrl" readonly onclick="this.select()" style="width:100%;border:1px solid #DCE2EA;border-radius:10px;padding:9px 10px">
+      <h2 style="margin-top:18px">Lead import link</h2>
+      <p class="sub">A private address the scheduled lead runs post their leads to, so they land in the lead list without a file. Add ?client= and the client's name. Give it to Claude once. Keep it to yourself.</p>
+      <input id="importUrl" readonly onclick="this.select()" style="width:100%;border:1px solid #DCE2EA;border-radius:10px;padding:9px 10px">
       <h2 style="margin-top:18px">Reply alerts</h2>
       <p class="sub">When a lead replies, you get an email saying who they are, whether they are a podcast guest, speaker or hiring company (and the role), why they were picked and what we sent. In Instantly go to Settings, Integrations, Webhooks, add this address and pick the Reply received event. One address works for every client.</p>
       <div class="grid2">
@@ -789,8 +807,9 @@ $$("[data-run]").forEach(b => b.onclick = async () => {
   const lane = b.dataset.run;
   selectLane(lane);
   try {
-    await api(`/api/clients/${S.cid}/run`, {method: "POST", json: {lanes: [lane], amounts: {[lane]: +$(`[data-amt="${lane}"]`).value}}});
-    startPoll("Finding " + ({podcast: "podcast guests and speakers", hiring: "hiring companies", companies: "companies in the ICP"})[lane]);
+    await api(`/api/clients/${S.cid}/run`, {method: "POST", json: {lanes: [lane], amounts: {[lane]: +$(`[data-amt="${lane}"]`).value}, preset: S.preset}});
+    const ps = (client().icp.presets || {})[S.preset];
+    startPoll("Finding " + ({podcast: "podcast guests and speakers", hiring: "hiring companies", companies: "companies in the ICP"})[lane] + (ps ? ` (${ps.label})` : ""));
   } catch (e) { toast(e.message); }
 });
 $("#stopBtn").onclick = async () => {
@@ -956,7 +975,7 @@ function renderLeads() {
     return `<div class="lead ${S.sel.has(l.key) ? "sel" : ""}" style="--i:${Math.min(li, 12)}">
       <input type="checkbox" data-key="${esc(l.key)}" ${S.sel.has(l.key) ? "checked" : ""} aria-label="Select">
       <div>
-        <div class="top"><span class="ltype ${leadType(l)[1]}">${leadType(l)[0]}</span>${l.replied ? `<span class="ltype t-rep">Replied</span>` : ""}${l.role_mix === "both" ? `<span class="ltype t-ok" title="Hiring for content and pipeline roles at the same time">Content and pipeline</span>` : l.role_mix === "content" ? `<span class="ltype t-rep">Content hire</span>` : l.role_mix === "pipeline" ? `<span class="ltype t-spk">Pipeline hire</span>` : ""}${onList(l) ? `<span class="ltype t-list" title="This company is on the client's own target list">On ${esc(client()?.name || "client")}'s list</span>` : ""}${l.segment === "partner" ? `<span class="ltype t-ok">Potential partner</span>` : l.segment === "buyer" ? `<span class="ltype t-rep" title="A utility or operator: a possible customer, not a channel partner">Potential buyer</span>` : l.segment === "competitor" ? `<span class="ltype t-std" title="Sells its own SCADA, monitoring or cloud platform">Competitor</span>` : l.segment === "neither" ? `<span class="ltype t-std" title="Not one of the partner or buyer types in the ICP">Not a partner type</span>` : l.segment === "unsure" ? `<span class="ltype t-std" title="Could not tell if this company is a partner or a buyer. Check before sending for approval">Check type</span>` : ""}${l.approval === "yes" ? `<span class="ltype t-ok">Client approved</span>` : l.approval === "no" ? `<span class="ltype t-std">Client said no</span>` : l.status === "awaiting" ? `<span class="ltype t-rep">Awaiting approval</span>` : ""}${(l.contacts || []).some(p => p.draft && p.draft.fallback && !p.draft.edited) ? `<span class="ltype t-std" title="The personal line could not be written, so this is the standard email. Tick it and press Write emails to try again">Standard email</span>` : ""}${top}</div>
+        <div class="top"><span class="ltype ${leadType(l)[1]}">${leadType(l)[0]}</span>${l.replied ? `<span class="ltype t-rep">Replied</span>` : ""}${l.group ? `<span class="ltype t-list">${esc(l.group)}</span>` : ""}${l.send_after && l.send_after > new Date().toISOString().slice(0, 10) ? `<span class="ltype t-std" title="Their talk has not happened yet, so Send holds them until this date">Send after ${esc(l.send_after)}</span>` : ""}${l.role_mix === "both" ? `<span class="ltype t-ok" title="Hiring for content and pipeline roles at the same time">Content and pipeline</span>` : l.role_mix === "content" ? `<span class="ltype t-rep">Content hire</span>` : l.role_mix === "pipeline" ? `<span class="ltype t-spk">Pipeline hire</span>` : ""}${onList(l) ? `<span class="ltype t-list" title="This company is on the client's own target list">On ${esc(client()?.name || "client")}'s list</span>` : ""}${l.segment === "partner" ? `<span class="ltype t-ok">Potential partner</span>` : l.segment === "buyer" ? `<span class="ltype t-rep" title="A utility or operator: a possible customer, not a channel partner">Potential buyer</span>` : l.segment === "competitor" ? `<span class="ltype t-std" title="Sells its own SCADA, monitoring or cloud platform">Competitor</span>` : l.segment === "neither" ? `<span class="ltype t-std" title="Not one of the partner or buyer types in the ICP">Not a partner type</span>` : l.segment === "unsure" ? `<span class="ltype t-std" title="Could not tell if this company is a partner or a buyer. Check before sending for approval">Check type</span>` : ""}${l.approval === "yes" ? `<span class="ltype t-ok">Client approved</span>` : l.approval === "no" ? `<span class="ltype t-std">Client said no</span>` : l.status === "awaiting" ? `<span class="ltype t-rep">Awaiting approval</span>` : ""}${(l.contacts || []).some(p => p.draft && p.draft.fallback && !p.draft.edited) ? `<span class="ltype t-std" title="The personal line could not be written, so this is the standard email. Tick it and press Write emails to try again">Standard email</span>` : ""}${top}</div>
         <div class="what">${l.what_they_do ? esc(l.what_they_do) : `<span class="mut">No description found on their website.</span>`}</div>
         <div class="facts">${facts}</div>
         <div class="because">${because}</div>
@@ -1005,7 +1024,7 @@ $("#likeBtn").onclick = async () => {
   if (!text || !text.trim()) return;
   const like = text.split(",").map(x => x.trim()).filter(Boolean);
   try {
-    await api(`/api/clients/${S.cid}/run`, {method: "POST", json: {lanes: ["companies"], amounts: {companies: +$('[data-amt="companies"]').value}, like}});
+    await api(`/api/clients/${S.cid}/run`, {method: "POST", json: {lanes: ["companies"], amounts: {companies: +$('[data-amt="companies"]').value}, like, preset: S.preset}});
     selectLane("companies");
     startPoll("Finding companies like " + like.slice(0, 3).join(", ") + (like.length > 3 ? " and more" : ""));
   } catch (e) { toast(e.message); }
@@ -1064,7 +1083,7 @@ $("#sendBtn").onclick = async () => {
   const btn = $("#sendBtn"); btn.disabled = true;
   try {
     const r = await api(`/api/clients/${S.cid}/send`, {method: "POST", json: {lane: S.lane, keys: [...S.sel]}});
-    toast(`${plural(r.sent, "person", "people")} sent to Instantly` + (r.already_there ? `, ${r.already_there} already contacted` : "") + (r.failed.length ? `, ${r.failed.length} failed: ${r.failed[0].error}` : "") + (r.not_written ? `. ${plural(r.not_written, "lead")} held back with no written email yet` : "") + (r.standard ? `. ${r.standard} went on the standard email, no personal line` : ""));
+    toast(`${plural(r.sent, "person", "people")} sent to Instantly` + (r.already_there ? `, ${r.already_there} already contacted` : "") + (r.failed.length ? `, ${r.failed.length} failed: ${r.failed[0].error}` : "") + (r.not_written ? `. ${plural(r.not_written, "lead")} held back with no written email yet` : "") + (r.standard ? `. ${r.standard} went on the standard email, no personal line` : "") + (r.waiting ? `. ${plural(r.waiting, "lead")} held until their talk has happened` : ""));
     S.sel = new Set(); await loadState(true); loadLeads();
   } catch (e) { toast(e.message); }
   btn.disabled = false;
@@ -1105,6 +1124,19 @@ $("#approvalFile").onchange = async () => {
     await loadState(true); loadLeads();
   } catch (e) { toast(e.message); }
   $("#approvalFile").value = "";
+};
+
+// ---------------------------------------------------------------- import leads
+$("#imBtn").onclick = async () => {
+  const f = $("#imFile").files[0]; if (!f) return toast("Choose a CSV lead file");
+  const fd = new FormData(); fd.append("file", f);
+  try {
+    const r = await api(`/api/clients/${S.cid}/import`, {method: "POST", body: fd});
+    const sk = Object.entries(r.skipped).filter(([, v]) => v).map(([k, v]) => `${v} ${k}`).join(", ");
+    $("#imResult").innerHTML = `<p><b>${plural(r.added, "lead")} added to the lead list</b>${sk ? `. Left out: ${esc(sk)}` : ""}.</p>
+      ${r.preview.length ? `<table><thead><tr><th>Name</th><th>Title</th><th>Firm</th><th>Group</th></tr></thead><tbody>${r.preview.map(p => `<tr><td>${esc(p.name)}</td><td>${esc(p.title)}</td><td>${esc(p.company)}</td><td>${esc(p.group)}</td></tr>`).join("")}</tbody></table>` : ""}`;
+    await loadState(true);
+  } catch (e) { toast(e.message); }
 };
 
 // ---------------------------------------------------------------- upload a file
@@ -1170,6 +1202,7 @@ function fillSettings() {
   api("/api/balances").then(showBalances).catch(() => {});
   if (!$("#logsUrl").value) api("/api/logs-url").then(r => { $("#logsUrl").value = r.url; }).catch(() => {});
   if (!$("#lookupUrl").value) api("/api/lookup-url").then(r => { $("#lookupUrl").value = r.url; }).catch(() => {});
+  if (!$("#importUrl").value) api("/api/import-url").then(r => { $("#importUrl").value = r.url; }).catch(() => {});
   if (!$("#hookUrl").value) api("/api/hook-url").then(r => { $("#hookUrl").value = r.url; }).catch(() => {});
   const c = client(); if (!c) return;
   $("#s_name").value = c.name; $("#s_summary").value = c.icp.summary || "";
@@ -1258,8 +1291,24 @@ $("#addOk").onclick = async () => {
 };
 $("#newName").addEventListener("keydown", e => { if (e.key === "Enter") $("#addOk").click(); });
 
+// clients with several hard coded ICPs (TradeGauge: CPA firms, valuation firms) pick one before a run
+function renderPresets() {
+  const c = client(), bar = $("#presetBar"), ps = (c && c.icp.presets) || {};
+  const keys = Object.keys(ps);
+  if (!keys.length) { bar.style.display = "none"; S.preset = null; return; }
+  S.presetBy = S.presetBy || {};
+  if (!keys.includes(S.presetBy[c.id])) S.presetBy[c.id] = localGet("gf_preset_" + c.id) || keys[0];
+  if (!keys.includes(S.presetBy[c.id])) S.presetBy[c.id] = keys[0];
+  S.preset = S.presetBy[c.id];
+  bar.style.display = "";
+  bar.innerHTML = `<b>Who to find:</b>` + keys.map(k => `<button type="button" class="btn ${k === S.preset ? "" : "ghost"}" data-preset="${k}">${esc(ps[k].label)}</button>`).join("")
+    + `<span class="mut">${esc(ps[S.preset].summary || "")}</span>`;
+  $$("[data-preset]").forEach(b => b.onclick = () => { S.presetBy[c.id] = b.dataset.preset; localSet("gf_preset_" + c.id, b.dataset.preset); renderPresets(); });
+}
+
 function refresh() {
   if (!S.cid) return;
+  renderPresets();
   S.sel = new Set(); loadLeads();
   if (S.view !== "leads") showView(S.view);
   $("#upResult").innerHTML = ""; $("#log").style.display = "none";

@@ -152,6 +152,90 @@ INVITE_DEFAULTS = {
     "skyrelis": {"invite_show": "The Agent Control Room"},
 }
 
+TG_EXCLUDE = ["law firm", "attorney", "solicitor", "recruit", "staffing", "software vendor",
+              # clients, held firms and firms dg is already talking to
+              "eisneramper", "cherry bekaert", "redpath", "sun business valuations", "aprio", "cbiz", "coker group",
+              "knav", "baker newman noyes", "miller cooper", "ghj", "c&c cpa", "treewalk", "sc&h", "acuvance",
+              "moore north america", "cpamerica", "viking mergers", "tko miller", "criticalpoint", "crr advisors", "crowe mackay"]
+
+TG_PRESETS = {
+    "cpa": {
+        "label": "CPA firms",
+        "summary": ("Partners and practice leaders at mid sized US and Canadian CPA and accounting firms (11 to 500 staff) who speak, "
+                    "write or post in public: transaction advisory, quality of earnings, due diligence, valuation, M&A tax, exit "
+                    "planning and advisory leaders, plus managing partners at firms with no deal team that refer QoE work out today. "
+                    "Mid sized firms first, the Big 4 and top 25 firms only as a minority. TradeGauge builds the QoE workbook in 48 "
+                    "hours and the firm issues it under its own letterhead."),
+        "countries": ["us", "ca"],
+        "industries": ["accounting", "cpa firm", "certified public accountants", "chartered professional accountants",
+                       "transaction advisory", "quality of earnings", "due diligence", "advisory services", "m&a tax"],
+        "titles": ["partner", "managing partner", "principal", "shareholder", "managing director", "director", "practice leader",
+                   "transaction advisory", "quality of earnings", "due diligence", "head of advisory", "advisory partner",
+                   "valuation partner", "ceo"],
+        "podcast_topics": ["quality of earnings", "sba qoe rule", "selling a business", "buy side due diligence",
+                           "transaction advisory", "m&a tax", "exit planning", "business valuation", "succession planning",
+                           "cpa firm advisory"],
+        "event_topics": ["cpa society conference", "transaction advisory", "m&a for cpas", "exit planning", "acg", "xpx",
+                         "business valuation conference"],
+        "hiring_roles": ["quality of earnings", "transaction advisory", "financial due diligence", "due diligence senior",
+                         "deal advisory", "qoe manager"],
+        "exclude": TG_EXCLUDE, "min_employees": 11, "max_employees": 0,
+        "lookalike_seeds": ["SC&H Group (schgroup.com)", "Miller Cooper (millercooper.com)",
+                            "Baker Newman Noyes (bnncpa.com)", "GHJ (ghjadvisors.com)"],
+    },
+    "valuation": {
+        "label": "Valuation firms",
+        "summary": ("Independent business valuation firms in the US and Canada with 10 or more staff, like Sun Business Valuations "
+                    "(New Jersey, about 120 QoEs a year), that value operating businesses for business sales and acquisitions, "
+                    "SBA lending, shareholder buyouts, buy sell agreements, ESOPs and exit planning. Their clients and lenders ask "
+                    "them for quality of earnings, and many have no QoE team, so TradeGauge lets them say yes under their own name. "
+                    "Target the founder, CEO, president, managing director, managing partner, principal or head of valuation. "
+                    "Not real estate, equipment or personal property appraisers."),
+        "countries": ["us", "ca"],
+        "industries": ["business valuation", "valuation services", "valuation firm", "business appraisal", "sba valuation",
+                       "esop valuation", "valuation advisory", "exit planning", "certified valuation analyst"],
+        "titles": ["founder", "owner", "ceo", "president", "managing director", "managing partner", "principal", "partner",
+                   "head of valuation", "director of valuation", "valuation partner", "senior managing director"],
+        "podcast_topics": ["business valuation", "sba business valuation", "what is my business worth", "esop valuation",
+                           "exit planning valuation", "quality of earnings", "valuing a small business"],
+        "event_topics": ["nacva", "american society of appraisers business valuation", "aicpa forensic and valuation",
+                         "naggl sba lending", "exit planning institute", "business valuation conference"],
+        "hiring_roles": ["business valuation analyst", "valuation manager", "valuation associate", "quality of earnings",
+                         "financial due diligence"],
+        "exclude": TG_EXCLUDE + ["real estate appraisal", "real estate appraiser", "residential appraisal",
+                                 "equipment appraisal", "personal property appraisal"],
+        "min_employees": 10, "max_employees": 0,
+        "lookalike_seeds": ["Sun Business Valuations (sunbusinessvaluations.com)"],
+    },
+}
+
+TG_SUMMARY = ("CPA, accounting and valuation firms in the US and Canada that can issue a quality of earnings report under their own "
+              "name: mid sized CPA firms (11 to 500 staff) and independent business valuation firms like Sun Business Valuations. "
+              "Pick CPA firms or Valuation firms before a run.")
+
+# what a run learns for one ICP, kept with that ICP so CPA and valuation runs never share it
+PRESET_STATE = ("source_map", "found_companies", "company_queries_used")
+
+
+def tradegauge_presets_v1():
+    """TradeGauge: two hard coded ICPs, CPA firms and valuation firms, picked with a button before each run."""
+    data = load()
+    if data.get("tradegauge_presets_v1") == 1:
+        return
+    for c in data["clients"].values():
+        if c["name"].strip().lower() == "tradegauge":
+            icp = c["icp"]
+            old = icp.get("presets") or {}
+            icp["presets"] = {k: {**copy.deepcopy(v), **{x: old[k][x] for x in PRESET_STATE if x in old.get(k, {})}}
+                              for k, v in TG_PRESETS.items()}
+            icp["summary"] = TG_SUMMARY
+            icp["countries"] = ["us", "ca"]
+            icp["min_employees"] = 10
+            icp["exclude"] = list(dict.fromkeys((icp.get("exclude") or []) + TG_EXCLUDE))
+    data["tradegauge_presets_v1"] = 1
+    save()
+
+
 SEEDS = [
     {"name": "Navvai", "icp": {
         "summary": "Established US B2B firms selling $50k+ deals to a small group of senior buyers, with a leader willing to be the face.",
@@ -1031,6 +1115,7 @@ def seed():
         company_invite_two_v1()
         navvai_content_roles_v1()
         navvai_role_tiers_v1()
+        tradegauge_presets_v1()
         return
     for s in SEEDS:
         cid = new_id()
@@ -1068,6 +1153,7 @@ def seed():
     data["loose_v"] = 1
     data["sitepro_icp_v2"] = data["ph_icp_v2"] = data["sitepro_approval_v1"] = data["skyrelis_icp_v2"] = data["sitepro_public_v1"] = data["sitepro_icp_v3"] = data["sitepro_places_v1"] = data["navvai_content_roles_v1"] = data["navvai_role_tiers_v1"] = data["sitepro_segments_v1"] = data["sitepro_icp_v4"] = data["sitepro_partners_only_v5"] = data["media_reach_v1"] = data["sitepro_seed_v1"] = 1
     save()
+    tradegauge_presets_v1()
 
 
 seed()
@@ -1548,10 +1634,9 @@ def keep_source_map(cid, icp):
     """Keep a newly made map of where the client's people show up, so the next month of runs reuse it."""
     if not icp.pop("_source_map_new", None) or not icp.get("source_map"):
         return
-    data = load()
-    c = data["clients"].get(cid)
-    if c:
-        c["icp"]["source_map"] = icp["source_map"]
+    home = preset_home(cid, icp)
+    if home is not None:
+        home["source_map"] = icp["source_map"]
         save()
 
 
@@ -1627,7 +1712,7 @@ def counts_toward(r, icp):
     return r.get("segment") == "partner" if icp.get("segments") else True
 
 
-def add_seeds(cid, names):
+def add_seeds(cid, names, preset=None):
     """Companies the client said yes to (or that we picked as models): later companies runs and the AI fit check
     look for more like them. Kept per client, newest last."""
     with store._lock:
@@ -1635,12 +1720,13 @@ def add_seeds(cid, names):
         c = data["clients"].get(cid)
         if not c:
             return
-        seeds = list(c["icp"].get("lookalike_seeds") or [])
+        home = ((c["icp"].get("presets") or {}).get(preset) if preset else None) or c["icp"]
+        seeds = list(home.get("lookalike_seeds") or [])
         low = {re.sub(r"\s*\([^)]*\)\s*$", "", s).strip().lower() for s in seeds}
         for n in names:
             if n and re.sub(r"\s*\([^)]*\)\s*$", "", n).strip().lower() not in low:
                 seeds.append(n)
-        c["icp"]["lookalike_seeds"] = seeds[-100:]
+        home["lookalike_seeds"] = seeds[-100:]
         save()
 
 
@@ -1653,7 +1739,7 @@ def companies_until_target(cid, icp, log, already_good=0, pool_keys=()):
     leads_now = data["leads"].get(cid, {})
     idx = contacted_index(cid)
     seen = {l.get("domain") for l in leads_now.values() if l.get("domain")} | {k[2:] for k in pool_keys if k.startswith("c:")}
-    used = list((data["clients"].get(cid, {}).get("icp") or {}).get("company_queries_used") or [])
+    used = list((preset_home(cid, icp) or {}).get("company_queries_used") or [])
     good, dry, out = already_good, 0, []
     rounds = int(os.environ.get("COMPANY_MAX_ROUNDS", "15"))
     for n in range(1, rounds + 1):
@@ -1678,12 +1764,12 @@ def companies_until_target(cid, icp, log, already_good=0, pool_keys=()):
             break
     with store._lock:
         d2 = load()
-        c2 = d2["clients"].get(cid)
-        if c2:
-            c2["icp"]["company_queries_used"] = used[-400:]
+        home = preset_home(cid, icp)
+        if home is not None:
+            home["company_queries_used"] = used[-400:]
             # the good companies also feed the podcast search, so speakers at them are found and put first
             names = [f"{r['company']} ({r['domain']})" for r in out if r.get("score", 0) >= floor and counts_toward(r, icp)]
-            c2["icp"]["found_companies"] = list(dict.fromkeys((c2["icp"].get("found_companies") or []) + names))[-600:]
+            home["found_companies"] = list(dict.fromkeys((home.get("found_companies") or []) + names))[-600:]
             save()
     if good < want:
         log(f"Companies: {good} of {want}. Run again later for more: each run writes new searches")
@@ -1748,7 +1834,14 @@ def find_until_target(cid, icp, people, log, run_id=None):
     return people
 
 
-def do_run(cid, which, amount=None, like=None):
+def preset_home(cid, icp):
+    """Where this run's learned state lives in the client record: the chosen ICP, or the client's own."""
+    c = load()["clients"].get(cid) or {}
+    p = icp.get("_preset")
+    return (c.get("icp", {}).get("presets") or {}).get(p) if p else c.get("icp")
+
+
+def do_run(cid, which, amount=None, like=None, preset=None):
     """amount: one number for every lane, or {"podcast": n, "hiring": n}"""
     run_id = new_id()
     RUNS[cid] = {"running": True, "log": [], "started": now(), "run_id": run_id}
@@ -1772,6 +1865,15 @@ def do_run(cid, which, amount=None, like=None):
     try:
         c = client_or_404(cid)
         icp = dict(c["icp"])
+        presets = icp.pop("presets", None) or {}
+        pre = presets.get(preset) if preset else None
+        if pre:
+            icp.update({k: copy.deepcopy(v) for k, v in pre.items() if k != "label"})
+            for k in PRESET_STATE:
+                icp[k] = copy.deepcopy(pre.get(k) or ({} if k == "source_map" else []))
+            icp["_preset"] = preset
+            log(f"Using the {pre['label']} ICP")
+        group = pre["label"] if pre else ""
         if isinstance(amount, dict):
             for lane, n in amount.items():
                 icp[f"target_{'hiring' if lane == 'companies' else lane}"] = n
@@ -1781,14 +1883,15 @@ def do_run(cid, which, amount=None, like=None):
         if like:
             # "find lookalikes": search for companies like these first, and remember them as examples for later runs
             icp["lookalike_of"] = like
-            add_seeds(cid, like)
+            add_seeds(cid, like, icp.get("_preset"))
             log("Companies: looking for companies like " + ", ".join(re.sub(r"\s*\([^)]*\)\s*$", "", x) for x in like[:8])
                 + (f" and {len(like) - 8} more" if len(like) > 8 else ""))
         results = []
         start_leads = load()["leads"].get(cid, {})
         start_idx = contacted_index(cid)
         floor0 = float(icp.get("min_score") or 7)
-        pooled = {lane: pool_take(cid, lane, start_idx, start_leads) for lane in LANES}
+        pk = lambda lane: lane + (f":{preset}" if pre else "")  # noqa: E731  each ICP keeps its own waiting list
+        pooled = {lane: pool_take(cid, pk(lane), start_idx, start_leads) for lane in LANES}
         if "podcast" in which:
             pool_p = pooled["podcast"]
             ready = sum(1 for r in pool_p if r.get("score", 0) >= floor0 and counts_toward(r, icp))
@@ -1877,6 +1980,8 @@ def do_run(cid, which, amount=None, like=None):
             ordered += rest + fresh
         new_keys = []
         for r in ordered:
+            if group:
+                r["group"] = group
             found[r["lane"]] += 1
             old = leads.get(r["key"])
             if old and old.get("run_id") == run_id:
@@ -1920,7 +2025,7 @@ def do_run(cid, which, amount=None, like=None):
                     # hiring and companies runs share this pool: keep what the other kind left waiting
                     other = [r for r in pooled["hiring"] if (r.get("source") == "companies") != comp_run and r["key"] not in leads]
                     rows += other
-                pool_put(cid, lane, rows)
+                pool_put(cid, pk(lane), rows)
         c["last_run"] = now()
         data["runs"][cid] = [x for x in data["runs"].get(cid, []) if x.get("run_id") != run_id]
         data["runs"].setdefault(cid, []).insert(0, {"date": now(), "lanes": which, "found": found, "new": new_count,
@@ -2129,6 +2234,8 @@ def lead_lookup(token):
                 bits.append("Client approval: " + l["approval"])
             if l.get("hiring_for"):
                 bits.append(f"Hiring for {l['hiring_for']}")
+            if l.get("group"):
+                bits.append(f"Group: {l['group']}")
             why = why_line(dict(l, company="", title=""), data["clients"].get(lcid, {}).get("icp", {}), "")
             if why and l.get("lane") in PERSON_LANES:
                 bits.append("Where: " + why.rstrip("."))
@@ -2154,6 +2261,136 @@ def lead_lookup(token):
 @app.get("/api/lookup-url")
 def lookup_url():
     return jsonify(url=request.host_url.rstrip("/").replace("http://", "https://") + f"/lookup/{lookup_token()}")
+
+
+# ------------------------------------------------------------------ import leads found outside the app
+
+def import_token():
+    """The secret part of the import address, so only dg's scheduled lead runs can post to it."""
+    import hashlib
+    seed = os.environ.get("HOOK_SECRET") or ADMIN_KEY or app.secret_key or "guest-finder"
+    return hashlib.sha256(("lead-import:" + str(seed)).encode()).hexdigest()[:24]
+
+
+def _engagement_kind(label):
+    t = (label or "").lower()
+    if any(w in t for w in ("podcast", "episode")):
+        return "guest"
+    if any(w in t for w in ("article", "piece", "blog", "column", "newsletter", "white paper", "byline", "journal", "post")):
+        return "article"
+    return "event"
+
+
+def import_rows(cid, rows, source_name):
+    """Turn rows from a lead file (the scheduled TradeGauge runs, or any CSV with a name and firm) into podcast lane
+    leads for this client, so they go through Find emails, Write emails and Send like everyone else.
+    Anyone already in the guest finder at the same firm, for any client, or already contacted, is left out."""
+    data = load()
+    leads = data["leads"].setdefault(cid, {})
+    idx = contacted_index(cid)
+    known = {}
+    for ls in data["leads"].values():
+        for l in ls.values():
+            if l.get("lane") in PERSON_LANES and l.get("name"):
+                known.setdefault(norm(l["name"]), []).append((norm_company(l.get("company", "")), norm_domain(l.get("domain", ""))))
+    skipped = {"already in the guest finder": 0, "already contacted": 0, "no name or firm": 0, "duplicate in file": 0}
+    added, seen = [], set()
+    today = time.strftime("%Y-%m-%d")
+    for raw in rows:
+        first = _col(raw, "first_name", "firstname")
+        last = _col(raw, "last_name", "lastname")
+        name = _col(raw, "full_name", "name") or f"{first} {last}".strip()
+        company = _col(raw, "firm", "company", "company_name")
+        domain = norm_domain(_col(raw, "domain", "website", "company_domain"))
+        if not name or not (company or domain):
+            skipped["no name or firm"] += 1
+            continue
+        key = "p:" + norm(name)
+        if key in seen:
+            skipped["duplicate in file"] += 1
+            continue
+        seen.add(key)
+        same_firm = [h for h in known.get(norm(name), [])
+                     if (not h[0] and not h[1]) or (company and h[0] == norm_company(company)) or (domain and h[1] == domain)]
+        if key in leads or same_firm:
+            skipped["already in the guest finder"] += 1
+            continue
+        if norm(name) in idx["name"]:
+            skipped["already contacted"] += 1
+            continue
+        eng = _col(raw, "engagement", "engagement_name")
+        topic = _col(raw, "topic", "talk_topic")
+        date = _col(raw, "engagement_date")
+        url = _col(raw, "source_url", "source")
+        label = eng + (f" on {topic}" if topic and topic.lower() not in eng.lower() else "")
+        kind = _engagement_kind(label)
+        lead = {
+            "lane": "podcast", "key": key, "source": "import", "name": name, "title": _col(raw, "title"),
+            "company": company, "domain": domain,
+            "shows": 1 if eng and kind == "guest" else 0, "events": 1 if eng and kind == "event" else 0,
+            "posts": 1 if eng and kind == "article" else 0, "last_seen": date,
+            "evidence": [{"label": label, "url": url, "date": date, "kind": kind}] if eng else [],
+            "checks": {"title": "imported"}, "score": 7.0,
+            "opening_line": _col(raw, "opening_line"), "send_after": _col(raw, "send_after"),
+            "country": _col(raw, "country"), "hq": _col(raw, "state_or_province", "hq", "state"),
+            "firm_type": _col(raw, "firm_type"), "firm_size": _col(raw, "firm_size"), "est_staff": _col(raw, "est_staff"),
+            "recency": _col(raw, "recency"),
+            # where the lead came from; the job ad stays here and never reaches the email writer
+            "imported": {"group": _col(raw, "group"), "file": source_name, "date": today,
+                         "job_title": _col(raw, "job_title"), "job_url": _col(raw, "job_url")},
+            "status": "new", "first_seen": now(), "updated": now(), "notes": "",
+        }
+        g = lead["imported"]["group"].lower()
+        if g:
+            lead["group"] = "Valuation firms" if "valuation" in g or lead["firm_type"].lower() == "valuation" else "CPA firms"
+        leads[key] = lead
+        known.setdefault(norm(name), []).append((norm_company(company), domain))
+        added.append(lead)
+    save()
+    return {"added": len(added), "skipped": skipped,
+            "preview": [{"name": l["name"], "title": l["title"], "company": l["company"], "group": l["imported"]["group"]}
+                        for l in added[:8]]}
+
+
+def _rows_from_request():
+    """Rows from a JSON body ({"rows": [...]}), a CSV body, or an uploaded CSV file."""
+    f = request.files.get("file")
+    if f:
+        return list(csv.DictReader(io.StringIO(f.read().decode("utf-8-sig", "replace")))), f.filename
+    body = request.get_json(silent=True)
+    if isinstance(body, dict) and isinstance(body.get("rows"), list):
+        return [r for r in body["rows"] if isinstance(r, dict)], body.get("file") or "posted rows"
+    text = request.get_data(as_text=True) or ""
+    return list(csv.DictReader(io.StringIO(text.lstrip("\ufeff")))), request.args.get("file") or "posted CSV"
+
+
+@app.post("/import/<token>")
+def import_hook(token):
+    """Private address the scheduled lead runs post to: POST a CSV or {"rows": [...]} with ?client=TradeGauge."""
+    if not hmac.compare_digest(token, import_token()):
+        return Response("Not found", status=404)
+    want = (request.args.get("client") or (request.get_json(silent=True) or {}).get("client") or "").strip().lower()
+    cid = next((k for k, c in load()["clients"].items() if c.get("name", "").lower() == want), None)
+    if not cid:
+        return jsonify(error="Add ?client= with the client's name as it shows in the guest finder"), 400
+    rows, name = _rows_from_request()
+    if not rows:
+        return jsonify(error="No rows found. Send a CSV or a JSON body with a rows list"), 400
+    return jsonify(client=load()["clients"][cid]["name"], **import_rows(cid, rows, name))
+
+
+@app.post("/api/clients/<cid>/import")
+def import_upload(cid):
+    client_or_404(cid)
+    rows, name = _rows_from_request()
+    if not rows:
+        return jsonify(error="Choose a CSV lead file"), 400
+    return jsonify(**import_rows(cid, rows, name))
+
+
+@app.get("/api/import-url")
+def import_url():
+    return jsonify(url=request.host_url.rstrip("/").replace("http://", "https://") + f"/import/{import_token()}")
 
 
 @app.get("/api/logs-url")
@@ -2182,9 +2419,13 @@ def run(cid):
     like = [str(x).strip() for x in (body.get("like") or []) if str(x).strip()][:40]
     if like:
         which = ["companies"]
+    preset = body.get("preset") or None
+    presets = client_or_404(cid)["icp"].get("presets") or {}
+    if presets and preset not in presets:
+        return jsonify(error="Pick " + " or ".join(p["label"] for p in presets.values()) + " first"), 400
     if RUNS.get(cid, {}).get("running"):
         return jsonify(error="A run is already going for this client"), 409
-    t = threading.Thread(target=do_run, args=(cid, which, amount, like), daemon=True)
+    t = threading.Thread(target=do_run, args=(cid, which, amount, like, preset), daemon=True)
     t.start()
     return jsonify(started=True)
 
@@ -2231,7 +2472,10 @@ def daily_loop():
                     continue
                 last = c.get("last_run") or ""
                 if not last or time.time() - calendar.timegm(time.strptime(last, "%Y-%m-%dT%H:%M:%SZ")) > 86400:
-                    do_run(c["id"], list(LANES), daily_amounts(c))
+                    presets = list((c["icp"].get("presets") or {}).keys())
+                    # a client with several ICPs takes turns, one ICP a day
+                    do_run(c["id"], list(LANES), daily_amounts(c),
+                           preset=presets[int(time.time() // 86400) % len(presets)] if presets else None)
         except Exception as e:  # noqa: BLE001
             print(f"AUTO loop error: {e}", flush=True)
 
@@ -3155,6 +3399,7 @@ def invite_facts(c, l, p):
         "first_name": first, "their title": p.get("title") or l.get("title"), "their company": l.get("company"),
         "what the company does": l.get("what_they_do") or (l.get("about") or "")[:300],
         "why we found them": found,
+        "our note on them": l.get("opening_line") if l.get("source") == "import" else "",
         "who the show is for": icp.get("summary"),
         "never mention": avoid,
     }
@@ -3518,6 +3763,12 @@ def send_ready(cid):
         if held and not rows:
             return jsonify(error=f"{c['name']} approves every person first, and none of these has been approved yet. "
                                  "Send them for approval, then upload the sheet they send back"), 400
+    today = time.strftime("%Y-%m-%d")
+    waiting = [l for l in rows if (l.get("send_after") or "") > today]  # talk not held yet: the email reads as after it
+    rows = [l for l in rows if l not in waiting]
+    if waiting and not rows:
+        return jsonify(error=f"{plural_s(len(waiting), 'lead')} {'is' if len(waiting) == 1 else 'are'} waiting for a talk to happen. "
+                             f"The first can go on {min(l['send_after'] for l in waiting)}"), 400
     custom = bool(c["icp"].get("custom_emails"))
     unwritten = []
     if custom:
@@ -3564,7 +3815,8 @@ def send_ready(cid):
             break
     add_contacted(cid, done, f"Instantly {lane} campaign")
     save()
-    return jsonify(sent=sent, failed=failed, already_there=already, not_written=len(unwritten), standard=standard)
+    return jsonify(sent=sent, failed=failed, already_there=already, not_written=len(unwritten), standard=standard,
+                   waiting=len(waiting))
 
 
 # ------------------------------------------------------------------ contacted record
