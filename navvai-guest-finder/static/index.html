@@ -1080,7 +1080,7 @@ $("#rescoreBtn").onclick = async () => {
 };
 // in Uploaded, buttons with nothing ticked act on every upload shown
 function isUp() { return S.status === "uploaded" || S.status === "past"; }
-// in Uploaded and Past contacts, with nothing ticked, each button works on the next batch only (best scores first),
+// in Uploaded and Past contacts, with nothing ticked, each button works on the next batch only (newest first),
 // so credits are spent 100 at a time rather than on the whole list
 // CPA firms, Valuation firms and Lenders buttons in Uploaded and Past contacts
 function renderGroups() {
@@ -1104,7 +1104,8 @@ $("#pickBatchBtn").onclick = () => {
 function batchN() { const n = parseInt($("#batchN").value, 10); return n > 0 ? n : 100; }
 function hasEmail(l) { return (l.contacts || []).some(p => p.email); }
 function hasDraft(l) { return (l.contacts || []).some(p => p.draft) || !!l.draft; }
-function topBatch(list) { return [...list].sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, batchN()).map(l => l.key); }
+// the list already shows newest first (found date, then talk date), so the next batch is the freshest
+function topBatch(list) { return list.slice(0, batchN()).map(l => l.key); }
 function pickedKeys(need) {
   if (S.sel.size || !isUp()) return [...S.sel];
   const v = visibleLeads();
@@ -1186,7 +1187,7 @@ $("#approvalFile").onchange = async () => {
   const fd = new FormData(); fd.append("file", f);
   try {
     const r = await api(`/api/clients/${S.cid}/approval/upload`, {method: "POST", body: fd});
-    toast(`${plural(r.approved, "approval")}, ${r.declined} said no (never contacted)` + (r.undecided ? `, ${r.undecided} not answered yet` : "") + (r.notes ? `, ${plural(r.notes, "note")} saved` : "") + (r.unknown ? `, ${r.unknown} rows not recognised` : ""));
+    toast(`${plural(r.approved, "approval")}, ${r.declined} said no (never contacted)` + (r.undecided ? `, ${r.undecided} not answered yet (now in Awaiting approval)` : "") + (r.notes ? `, ${plural(r.notes, "note")} saved` : "") + (r.unknown ? `, ${r.unknown} rows not recognised` : ""));
     await loadState(true); loadLeads();
   } catch (e) { toast(e.message); }
   $("#approvalFile").value = "";

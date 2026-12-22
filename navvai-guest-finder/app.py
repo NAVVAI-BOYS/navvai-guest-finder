@@ -2511,6 +2511,29 @@ def import_rows(cid, rows, source_name):
                         for l in added[:8]]}
 
 
+_MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+
+
+def _sortable_date(v):
+    """Turn the dates leads carry ("2026-11-05", "5 Nov 2026", "November 2026", "2026") into YYYY-MM-DD for sorting."""
+    v = str(v or "").strip().lower()
+    m = re.search(r"(20\d\d)-(\d\d)(?:-(\d\d))?", v)
+    if m:
+        return f"{m.group(1)}-{m.group(2)}-{m.group(3) or '01'}"
+    y = re.search(r"\b(20\d\d)\b", v)
+    if not y:
+        return ""
+    mon = next((n for k, n in _MONTHS.items() if re.search(r"\b" + k, v)), 1)
+    d = re.search(r"\b(\d{1,2})(?:st|nd|rd|th)?\b(?!\d)", v.replace(y.group(1), ""))
+    return f"{y.group(1)}-{mon:02d}-{int(d.group(1)) if d and int(d.group(1)) <= 31 else 1:02d}"
+
+
+def recency_key(l):
+    """Most recent first: the day we found them, then the date of their talk, episode or post, then score."""
+    ev = max([_sortable_date(e.get("date")) for e in (l.get("evidence") or [])] + [_sortable_date(l.get("last_seen"))])
+    return ((l.get("first_seen") or "")[:10], ev, l.get("score") or 0)
+
+
 def tab_of(l):
     """Which list a lead shows in: uploads from earlier campaigns (recontacts) get their own Past contacts tab,
     apart from the scheduled runs' uploads."""
@@ -2730,7 +2753,10 @@ def get_leads(cid):
     lane = request.args.get("lane", "podcast")
     status = request.args.get("status", "new")
     rows = [l for l in load()["leads"].get(cid, {}).values() if l["lane"] == lane and (status == "all" or tab_of(l) == status)]
-    rows.sort(key=lambda x: (x.get("score", 0), x.get("shows", 0) or x.get("open_roles", 0)), reverse=True)
+    if status in ("uploaded", "past"):
+        rows.sort(key=recency_key, reverse=True)  # newest first, so the score filters keep the freshest on top
+    else:
+        rows.sort(key=lambda x: (x.get("score", 0), x.get("shows", 0) or x.get("open_roles", 0)), reverse=True)
     return jsonify(leads=rows)
 
 
@@ -3214,6 +3240,12 @@ def approval_upload(cid):
                             "email": ""})
         else:
             out["undecided"] += 1
+            # no answer yet: the client has the sheet, so it waits for them (also fixes leads moved back to New by mistake)
+            if l["status"] in ("new", "exported"):
+                l["status"] = "awaiting"
+                l["approval_sent"] = l.get("approval_sent") or now()
+                l.pop("approval", None)
+            continue
         l["approval_answered"] = now()
     save()
     if yes_cos:
