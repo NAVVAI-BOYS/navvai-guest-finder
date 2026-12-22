@@ -2488,9 +2488,11 @@ def import_rows(cid, rows, source_name):
             "status": "uploaded", "first_seen": now(), "updated": now(), "notes": "",
         }
         g = lead["imported"]["group"].lower()
-        if g:
+        if g and data["clients"][cid]["name"].strip().lower() == "tradegauge":
             lead["group"] = ("Valuation firms" if "valuation" in g or lead["firm_type"].lower() == "valuation"
                              else "Lenders" if "lender" in g else "CPA firms")
+        elif g:
+            lead["group"] = lead["imported"]["group"].strip()[:40]  # other clients: the file's own group, e.g. a run's slice
         # a file that already has a good email (e.g. an old Instantly export) skips Find emails and its credits
         email = _col(raw, "email", "email_address", "work_email").lower()
         if email and "@" in email and email not in idx["email"]:

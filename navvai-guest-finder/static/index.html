@@ -935,7 +935,7 @@ function visibleLeads() {
   // the type, score and partner filters only narrow what is shown; Select all and the buttons work on what is shown
   if (S.q) return S.leads;
   const isP = S.lane !== "hiring";
-  return S.leads.filter(l => (!isUp() || !S.grp || S.grp === "all" || (l.group || "CPA firms") === S.grp)
+  return S.leads.filter(l => (!isUp() || !S.grp || S.grp === "all" || (l.group || ((client()?.name || "").toLowerCase() === "tradegauge" ? "CPA firms" : "Other")) === S.grp)
     && (!isP || !S.sub || S.sub === "all" || (S.sub === "pod" ? l.shows : S.sub === "post" ? l.posts : l.events))
     && (!S.minScore || (l.score || 0) >= S.minScore)
     && (isP || !S.co || S.co === "all" || (S.co === "list" ? l.source === "companies" : l.source !== "companies"))
@@ -1085,8 +1085,11 @@ function isUp() { return S.status === "uploaded" || S.status === "past"; }
 // CPA firms, Valuation firms and Lenders buttons in Uploaded and Past contacts
 function renderGroups() {
   const counts = {};
-  for (const l of S.leads || []) { const g = l.group || "CPA firms"; counts[g] = (counts[g] || 0) + 1; }
-  const groups = ["CPA firms", "Valuation firms", "Lenders"].filter(g => counts[g]);
+  const dflt = (client()?.name || "").toLowerCase() === "tradegauge" ? "CPA firms" : "Other";
+  for (const l of S.leads || []) { const g = l.group || dflt; counts[g] = (counts[g] || 0) + 1; }
+  const order = ["CPA firms", "Valuation firms", "Lenders"];
+  const groups = [...order.filter(g => counts[g]), ...Object.keys(counts).filter(g => !order.includes(g)).sort()];
+  if (groups.length < 2) { $("#grpBar").innerHTML = ""; S.grp = "all"; return; }
   const cur = S.grp && (S.grp === "all" || counts[S.grp]) ? S.grp : "all";
   $("#grpBar").innerHTML = [["all", "All", (S.leads || []).length], ...groups.map(g => [g, g, counts[g]])]
     .map(([v, t, n]) => `<button class="btn small ${v === cur ? "" : "ghost"}" data-grp="${esc(v)}">${esc(t)} ${n}</button>`).join(" ");
