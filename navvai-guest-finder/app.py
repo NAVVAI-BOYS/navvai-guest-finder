@@ -167,9 +167,48 @@ TG_PEOPLE = [{"name": "Maria Pearman", "company": "CBIZ"}, {"name": "Erin Mickel
 TG_FIRST_NAMES = [("shilpa", "pkf")]
 
 
+# firms dg is talking to (22 Dec 2026): nobody at them is found or emailed. Matched on the lead's firm name (whole
+# words) or email domain only, never on talk or episode text, so short names like EY and CLA stay safe
+TG_FIRMS_OFF = {
+    "Miller Cooper": (["miller cooper", "millercooper"], ["millercooper.com"]),
+    "CLA": (["cla", "claconnect", "cliftonlarsonallen", "clifton larson allen", "cla meridian"], ["claconnect.com", "meridianib.com"]),
+    "SC&H": (["sc h", "sc&h", "sch group", "sc h group", "sc h capital"], ["schgroup.com"]),
+    "BMF": (["bmf", "bober markey fedorovich"], ["bmf.cpa"]),
+    "Viking": (["viking mergers", "viking m a", "viking"], ["vikingmergers.com"]),
+    "GHJ": (["ghj"], ["ghjadvisors.com", "ghjcpa.com"]),
+    "Blue River": (["blue river financial", "blue river"], ["goblueriver.com"]),
+    "Treewalk": (["treewalk"], ["treewalkcpa.com", "treewalk.com"]),
+    "TobinLeff": (["tobinleff", "tobin leff"], ["tobinleff.com"]),
+    "Murphy Business": (["murphy business"], ["murphybusiness.com"]),
+    "Socorro Partners": (["socorro partners", "socorro"], ["socorropartners.com"]),
+    "EY": (["ey", "ernst young", "ernst and young", "ernst & young"], ["ey.com"]),
+    "Baker Newman Noyes": (["baker newman noyes", "bnn"], ["bnncpa.com"]),
+    "Aprio": (["aprio"], ["aprio.com"]),
+    "Citrin Cooperman": (["citrin cooperman", "citrincooperman"], ["citrincooperman.com"]),
+    "EisnerAmper": (["eisneramper", "eisner amper"], ["eisneramper.com"]),
+}
+
+
+def tg_firm_off(company, domain=""):
+    """The off limits firm this company or domain belongs to, or ''."""
+    comp = " " + norm(company or "") + " "
+    dom = (domain or "").lower().strip()
+    for firm, (words, doms) in TG_FIRMS_OFF.items():
+        if any(" " + norm(w) + " " in comp for w in words if norm(w)):
+            return firm
+        if dom and any(dom == d or dom.endswith("." + d) for d in doms):
+            return firm
+    return ""
+
+
 def excluded_person(cname, r):
-    """TradeGauge people known only by first name and firm, such as Shilpa at PKF O'Connor Davies."""
-    if (cname or "").strip().lower() != "tradegauge" or r.get("lane") not in PERSON_LANES:
+    """TradeGauge only: anyone at a firm dg is talking to, and people known only by first name and firm, such as
+    Shilpa at PKF O'Connor Davies."""
+    if (cname or "").strip().lower() != "tradegauge":
+        return False
+    if tg_firm_off(r.get("company"), r.get("domain")):
+        return True
+    if r.get("lane") not in PERSON_LANES:
         return False
     first = (norm(r.get("name")) or " ").split()[0] if norm(r.get("name")) else ""
     comp = (r.get("company") or "").lower()
@@ -2349,7 +2388,7 @@ def import_rows(cid, rows, source_name):
         if key in leads or same_firm:
             skipped["already in the guest finder"] += 1
             continue
-        if norm(name) in idx["name"] or excluded_person(data["clients"][cid]["name"], {"lane": "podcast", "name": name, "company": company}):
+        if norm(name) in idx["name"] or excluded_person(data["clients"][cid]["name"], {"lane": "podcast", "name": name, "company": company, "domain": domain}):
             skipped["already contacted"] += 1
             continue
         eng = _col(raw, "engagement", "engagement_name")
