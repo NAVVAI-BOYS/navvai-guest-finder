@@ -154,18 +154,35 @@ INVITE_DEFAULTS = {
 
 TG_EXCLUDE = ["law firm", "attorney", "solicitor", "recruit", "staffing", "software vendor",
               # clients, held firms and firms dg is already talking to
-              "eisneramper", "cherry bekaert", "redpath", "sun business valuations", "aprio", "cbiz", "coker group",
+              "eisneramper", "redpath", "sun business valuations", "aprio", "coker group",
               "knav", "baker newman noyes", "miller cooper", "ghj", "c&c cpa", "treewalk", "sc&h", "acuvance",
-              "moore north america", "cpamerica", "viking mergers", "tko miller", "criticalpoint", "crr advisors", "crowe mackay"]
+              "moore north america", "cpamerica", "viking mergers", "tko miller", "criticalpoint", "crr advisors"]
+# firms dg opened back up on 22 Dec 2026 (taken out of earlier versions of the list)
+TG_REOPENED = ["cherry bekaert", "cbiz", "crowe mackay"]
+# people dg is already talking to: never found again, at any firm with the same name
+TG_PEOPLE = [{"name": "Maria Pearman", "company": "CBIZ"}, {"name": "Erin Mickels", "company": "CLA"},
+             {"name": "Shalini Chandran", "company": "MNP"}, {"name": "Summer Weinhardt"}, {"name": "Chett Campbell"},
+             {"name": "Aaron Clayton"}, {"name": "Chase McClung"}]
+# known by first name only, so matched on first name plus firm
+TG_FIRST_NAMES = [("shilpa", "pkf")]
+
+
+def excluded_person(cname, r):
+    """TradeGauge people known only by first name and firm, such as Shilpa at PKF O'Connor Davies."""
+    if (cname or "").strip().lower() != "tradegauge" or r.get("lane") not in PERSON_LANES:
+        return False
+    first = (norm(r.get("name")) or " ").split()[0] if norm(r.get("name")) else ""
+    comp = (r.get("company") or "").lower()
+    return any(first == f and c in comp for f, c in TG_FIRST_NAMES)
 
 TG_PRESETS = {
     "cpa": {
         "label": "CPA firms",
-        "summary": ("Partners and practice leaders at mid sized US and Canadian CPA and accounting firms (11 to 500 staff) who speak, "
-                    "write or post in public: transaction advisory, quality of earnings, due diligence, valuation, M&A tax, exit "
-                    "planning and advisory leaders, plus managing partners at firms with no deal team that refer QoE work out today. "
-                    "Mid sized firms first, the Big 4 and top 25 firms only as a minority. TradeGauge builds the QoE workbook in 48 "
-                    "hours and the firm issues it under its own letterhead."),
+        "summary": ("Partners and practice leaders at US and Canadian CPA and accounting firms with 30 or more staff, no upper size "
+                    "limit (large national firms are welcome), who speak, write or post in public: transaction advisory, quality of "
+                    "earnings, due diligence, valuation, M&A tax, exit planning and advisory leaders, plus managing partners at firms "
+                    "with no deal team that refer QoE work out today. TradeGauge builds the QoE workbook in 48 hours and the firm "
+                    "issues it under its own letterhead."),
         "countries": ["us", "ca"],
         "industries": ["accounting", "cpa firm", "certified public accountants", "chartered professional accountants",
                        "transaction advisory", "quality of earnings", "due diligence", "advisory services", "m&a tax"],
@@ -179,13 +196,13 @@ TG_PRESETS = {
                          "business valuation conference"],
         "hiring_roles": ["quality of earnings", "transaction advisory", "financial due diligence", "due diligence senior",
                          "deal advisory", "qoe manager"],
-        "exclude": TG_EXCLUDE, "min_employees": 11, "max_employees": 0,
+        "exclude": TG_EXCLUDE, "min_employees": 30, "max_employees": 0,
         "lookalike_seeds": ["SC&H Group (schgroup.com)", "Miller Cooper (millercooper.com)",
                             "Baker Newman Noyes (bnncpa.com)", "GHJ (ghjadvisors.com)"],
     },
     "valuation": {
         "label": "Valuation firms",
-        "summary": ("Independent business valuation firms in the US and Canada with 10 or more staff, like Sun Business Valuations "
+        "summary": ("Independent business valuation firms in the US and Canada with 30 or more staff, no upper size limit, like Sun Business Valuations "
                     "(New Jersey, about 120 QoEs a year), that value operating businesses for business sales and acquisitions, "
                     "SBA lending, shareholder buyouts, buy sell agreements, ESOPs and exit planning. Their clients and lenders ask "
                     "them for quality of earnings, and many have no QoE team, so TradeGauge lets them say yes under their own name. "
@@ -204,13 +221,13 @@ TG_PRESETS = {
                          "financial due diligence"],
         "exclude": TG_EXCLUDE + ["real estate appraisal", "real estate appraiser", "residential appraisal",
                                  "equipment appraisal", "personal property appraisal"],
-        "min_employees": 10, "max_employees": 0,
+        "min_employees": 30, "max_employees": 0,
         "lookalike_seeds": ["Sun Business Valuations (sunbusinessvaluations.com)"],
     },
 }
 
 TG_SUMMARY = ("CPA, accounting and valuation firms in the US and Canada that can issue a quality of earnings report under their own "
-              "name: mid sized CPA firms (11 to 500 staff) and independent business valuation firms like Sun Business Valuations. "
+              "name, 30 or more staff with no upper limit: CPA firms and independent business valuation firms like Sun Business Valuations. "
               "Pick CPA firms or Valuation firms before a run.")
 
 # what a run learns for one ICP, kept with that ICP so CPA and valuation runs never share it
@@ -220,7 +237,7 @@ PRESET_STATE = ("source_map", "found_companies", "company_queries_used")
 def tradegauge_presets_v1():
     """TradeGauge: two hard coded ICPs, CPA firms and valuation firms, picked with a button before each run."""
     data = load()
-    if data.get("tradegauge_presets_v1") == 1:
+    if data.get("tradegauge_presets_v3") == 1:
         return
     for c in data["clients"].values():
         if c["name"].strip().lower() == "tradegauge":
@@ -230,9 +247,24 @@ def tradegauge_presets_v1():
                               for k, v in TG_PRESETS.items()}
             icp["summary"] = TG_SUMMARY
             icp["countries"] = ["us", "ca"]
-            icp["min_employees"] = 10
-            icp["exclude"] = list(dict.fromkeys((icp.get("exclude") or []) + TG_EXCLUDE))
-    data["tradegauge_presets_v1"] = 1
+            icp["min_employees"] = 30
+            icp["max_employees"] = 0
+            icp["exclude"] = list(dict.fromkeys([x for x in (icp.get("exclude") or []) if x not in TG_REOPENED] + TG_EXCLUDE))
+    data["tradegauge_presets_v3"] = 1
+    save()
+
+
+def tradegauge_people_v1():
+    """Put the TradeGauge people dg is already talking to on the contacted list, once. Runs after start up, since
+    the contacted list code sits further down this file."""
+    data = load()
+    if data.get("tradegauge_people_v1") == 1:
+        return
+    for c in data["clients"].values():
+        if c["name"].strip().lower() == "tradegauge":
+            add_contacted(c["id"], TG_PEOPLE, "dg: already talking to")
+    data = load()
+    data["tradegauge_people_v1"] = 1
     save()
 
 
@@ -1980,6 +2012,8 @@ def do_run(cid, which, amount=None, like=None, preset=None):
             ordered += rest + fresh
         new_keys = []
         for r in ordered:
+            if excluded_person(c["name"], r):
+                continue
             if group:
                 r["group"] = group
             found[r["lane"]] += 1
@@ -2315,7 +2349,7 @@ def import_rows(cid, rows, source_name):
         if key in leads or same_firm:
             skipped["already in the guest finder"] += 1
             continue
-        if norm(name) in idx["name"]:
+        if norm(name) in idx["name"] or excluded_person(data["clients"][cid]["name"], {"lane": "podcast", "name": name, "company": company}):
             skipped["already contacted"] += 1
             continue
         eng = _col(raw, "engagement", "engagement_name")
@@ -3883,6 +3917,31 @@ def sync_instantly(cid):
 @app.get("/healthz")
 def healthz():
     return "ok"
+
+
+tradegauge_people_v1()
+
+
+TG_CAMPAIGN = "38cd45d7-3862-468a-a5cc-c66c777aea12"  # dg's TradeGauge Instantly campaign, set 22 Dec 2026
+
+
+def tradegauge_instantly_v1():
+    """TradeGauge sends both lanes to one Instantly campaign, with each person's written invite in {{subject}} and
+    {{email_body}}. Set once; Settings can still change it afterwards."""
+    data = load()
+    if data.get("tradegauge_instantly_v1") == 1:
+        return
+    for c in data["clients"].values():
+        if c["name"].strip().lower() == "tradegauge":
+            c.setdefault("instantly", {})
+            c["instantly"]["podcast_campaign"] = TG_CAMPAIGN
+            c["instantly"]["hiring_campaign"] = TG_CAMPAIGN
+            c["icp"]["custom_emails"] = True
+    data["tradegauge_instantly_v1"] = 1
+    save()
+
+
+tradegauge_instantly_v1()
 
 
 @app.get("/")
