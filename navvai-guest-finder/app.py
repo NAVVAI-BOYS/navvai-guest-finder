@@ -2406,6 +2406,8 @@ def import_rows(cid, rows, source_name):
             email = _col(raw, "email", "email_address", "work_email").lower()
             if email and "@" in email and not any(p.get("email") for p in old.get("contacts", [])):
                 old["contacts"] = [{"email": email, "name": old["name"], "title": old.get("title", ""), "provider": "Imported"}]
+            if _col(raw, "recontact").lower() in ("yes", "y", "true", "1"):
+                old["recontact"] = True
             old["updated"] = now()
             skipped["updated, already uploaded"] = skipped.get("updated, already uploaded", 0) + 1
             continue
