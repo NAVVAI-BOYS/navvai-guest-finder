@@ -1191,9 +1191,13 @@ async function loadBatches() {
   const r = await api(`/api/clients/${S.cid}/batches`);
   $("#batchList").innerHTML = r.batches.length ? `<table><thead><tr><th>File</th><th>Lane</th><th>Uploaded</th><th>Ready</th><th>Instantly</th></tr></thead><tbody>` +
     r.batches.map(b => `<tr><td>${esc(b.file)}</td><td>${({podcast: "Podcast guests and speakers", speakers: "Speakers", hiring: "Hiring"})[b.lane] || esc(b.lane)}</td><td>${new Date(b.created).toLocaleString()}</td><td>${b.ready}</td>
-      <td>${b.pushed ? `<span class="pill ok">${b.pushed.sent} sent</span>` : `<button class="btn small" data-push="${b.id}">Send</button>`}</td></tr>`).join("") + "</tbody></table>"
+      <td>${b.pushed ? `<span class="pill ok">${b.pushed.sent} sent</span>` : `<button class="btn small" data-push="${b.id}">Send</button> <button class="btn small ghost" data-bdel="${b.id}">Remove</button>`}</td></tr>`).join("") + "</tbody></table>"
     : `<div class="empty">No uploads yet.</div>`;
   $$("[data-push]").forEach(b => b.onclick = () => push(b.dataset.push, b));
+  $$("[data-bdel]").forEach(b => b.onclick = async () => {
+    if (!confirm("Remove this upload? Nothing is sent and your leads are not touched.")) return;
+    try { await api(`/api/clients/${S.cid}/batches/${b.dataset.bdel}/delete`, {method: "POST"}); loadBatches(); } catch (e) { toast(e.message); }
+  });
 }
 
 // ---------------------------------------------------------------- contacted

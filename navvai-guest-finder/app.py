@@ -3237,6 +3237,19 @@ def batches(cid):
     return jsonify(batches=out)
 
 
+@app.post("/api/clients/<cid>/batches/<bid>/delete")
+def batch_delete(cid, bid):
+    client_or_404(cid)
+    data = load()
+    bl = data.get("batches", {}).get(cid, [])
+    keep = [b for b in bl if b["id"] != bid]
+    if len(keep) == len(bl):
+        return jsonify(error="Upload not found"), 404
+    data["batches"][cid] = keep
+    save()
+    return jsonify(ok=True)
+
+
 @app.post("/api/clients/<cid>/push")
 def push(cid):
     c = client_or_404(cid)
