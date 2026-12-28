@@ -422,6 +422,7 @@ body:not(.running) .log::after{display:none}
         <button class="btn ghost small" id="pickBatchBtn" title="Tick the next batch, newest first, skipping anyone who already has an email written">Select next batch</button>
         <button class="btn dark small" id="prepBtn" title="Find the emails and write the invites for the next batch (or the ticked leads) in one go. Nothing is sent">Prepare next batch</button>
       </span>
+      <button class="btn ghost small" id="reimportBtn" title="Load every lead file the nightly runs have sent for this client again. Anyone already here is skipped, so only missing leads come back">Reload run files</button>
       <button class="btn ghost small" id="resultsBtn" title="Found, skipped, sent and replied by run slice, signal and show, so you can see which sources get yeses">Results by source</button>
       <button class="btn small" id="readyBtn" title="Move the ticked uploads you are happy with to Ready to send" style="display:none">Move to Ready to send</button>
       <button class="btn small" id="sendBtn">Send to Instantly</button>
@@ -1135,6 +1136,13 @@ $("#resultsBtn").onclick = async () => {
     const tbl = (rows, head) => rows.length ? `<h3 style="margin:16px 0 6px">${head}</h3><table class="rt"><tr><th></th><th>Found</th><th>Skipped</th><th>Sent</th><th>Replied</th><th>Reply rate</th><th>Avg score</th></tr>${rows.map(x => `<tr><td>${esc(x.name)}</td><td>${x.found}</td><td>${x.skipped}</td><td>${x.sent}</td><td>${x.replied}</td><td>${x.reply_rate === null ? "" : x.reply_rate + "%"}</td><td>${x.avg_score ?? ""}</td></tr>`).join("")}</table>` : "";
     $("#resultsBody").innerHTML = (tbl(r.slices, "By nightly run slice") + tbl(r.signals, "By signal") + tbl(r.shows, "By show or event")) || `<p class="mut">No leads yet.</p>`;
     $("#resultsModal").style.display = "flex";
+  } catch (e) { toast(e.message); }
+};
+$("#reimportBtn").onclick = async () => {
+  try {
+    const r = await api(`/api/clients/${S.cid}/reimport`, {method: "POST", json: {}});
+    toast(`${plural(r.files, "run file")} reloaded: ${plural(r.added, "lead")} back, ${r.skipped} already here`);
+    await loadState(true); loadLeads();
   } catch (e) { toast(e.message); }
 };
 $("#resultsClose").onclick = () => $("#resultsModal").style.display = "none";

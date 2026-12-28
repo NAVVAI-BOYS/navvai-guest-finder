@@ -127,14 +127,66 @@ def save():
         return _write()
 
 
+def _daily_backup():
+    """One copy of the saved data per day, the last 3 kept, so a bad day can be rolled back.
+    Skipped when the disk is short of room, so a backup can never fill it."""
+    import shutil
+    if not DATA_FILE or not os.path.exists(DATA_FILE):
+        return
+    bdir = os.path.join(DATA_DIR, "backups")
+    os.makedirs(bdir, exist_ok=True)
+    target = os.path.join(bdir, "guest_finder-" + time.strftime("%Y-%m-%d") + ".json")
+    if os.path.exists(target):
+        return
+    size = os.path.getsize(DATA_FILE)
+    if shutil.disk_usage(DATA_DIR).free < size * 4:
+        print("STORAGE backup skipped: not enough free disk", flush=True)
+        return
+    shutil.copyfile(DATA_FILE, target)
+    for old in sorted(f for f in os.listdir(bdir) if f.startswith("guest_finder-"))[:-3]:
+        os.remove(os.path.join(bdir, old))
+
+
+def archive_import(client, file_name, rows):
+    """Keep every lead file the nightly runs send in, as sent, so a client's imports can be loaded again in one
+    press if leads are ever lost, instead of downloading each run's CSV by hand."""
+    if not DATA_DIR:
+        return ""
+    folder = os.path.join(DATA_DIR, "imports", "".join(ch if ch.isalnum() else "_" for ch in client.lower()))
+    os.makedirs(folder, exist_ok=True)
+    safe = "".join(ch if ch.isalnum() or ch in "._" else "_" for ch in (file_name or "file"))[:80]
+    path = os.path.join(folder, time.strftime("%Y%m%dT%H%M%S") + "_" + safe + ".json")
+    with open(path, "w") as f:
+        json.dump({"file": file_name, "received": now(), "rows": rows}, f)
+    return path
+
+
+def archived_imports(client):
+    folder = os.path.join(DATA_DIR or "", "imports", "".join(ch if ch.isalnum() else "_" for ch in client.lower()))
+    if not DATA_DIR or not os.path.isdir(folder):
+        return []
+    out = []
+    for name in sorted(os.listdir(folder)):
+        try:
+            with open(os.path.join(folder, name)) as f:
+                out.append(json.load(f))
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
 def _autosave():
-    """Safety net: anything a failed save missed is written within half a minute."""
+    """Safety net: anything a failed save missed is written within half a minute. Also the daily backup."""
     while True:
         time.sleep(30)
         if SAVE_STATE["dirty"]:
             with _lock:
                 if SAVE_STATE["dirty"]:
                     _write()
+        try:
+            _daily_backup()
+        except Exception as e:  # noqa: BLE001
+            print(f"STORAGE backup failed: {e}", flush=True)
 
 
 threading.Thread(target=_autosave, daemon=True).start()

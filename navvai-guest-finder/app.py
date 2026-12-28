@@ -2619,7 +2619,32 @@ def import_hook(token):
     rows, name = _rows_from_request()
     if not rows:
         return jsonify(error="No rows found. Send a CSV or a JSON body with a rows list"), 400
-    return jsonify(client=load()["clients"][cid]["name"], **import_rows(cid, rows, name))
+    cname = load()["clients"][cid]["name"]
+    try:
+        store.archive_import(cname, name, rows)  # kept as sent, so the file can be loaded again in one press
+    except Exception as e:  # noqa: BLE001
+        print(f"IMPORT archive failed: {e}", flush=True)
+    out = import_rows(cid, rows, name)
+    saved = store.save()
+    return jsonify(client=cname, saved=bool(saved),
+                   **({"warning": "Leads were added but NOT saved to disk. Tell dg: they will be lost on the next deploy"}
+                      if not saved else {}), **out)
+
+
+@app.post("/api/clients/<cid>/reimport")
+def reimport_archive(cid):
+    """Load every lead file the nightly runs ever sent for this client again. People already in the app are
+    skipped as usual, so this only brings back what is missing."""
+    c = client_or_404(cid)
+    files = store.archived_imports(c["name"])
+    if not files:
+        return jsonify(error="No saved lead files for this client yet. Files are kept from this update on"), 400
+    added, skipped = 0, 0
+    for f in files:
+        r = import_rows(cid, f.get("rows") or [], f.get("file") or "saved file")
+        added += r["added"]
+        skipped += sum(r["skipped"].values())
+    return jsonify(files=len(files), added=added, skipped=skipped, saved=bool(store.save()))
 
 
 @app.post("/api/clients/<cid>/import")
