@@ -2570,7 +2570,24 @@ def score_uploaded(cid, keys):
         auto_skip_low(cid, keys[i:i + 200])
 
 
-AUTO_SKIP_UNDER = float(os.environ.get("AUTO_SKIP_UNDER", "4"))
+# Off by default (28 Dec 2026): the nightly runs already check every row against the ICP, and the app's own score
+# skipped strong Skyrelis leads (Eudia, Spellbook, Ironclad) at 2 out of 10. Set AUTO_SKIP_UNDER in Render to turn it on.
+AUTO_SKIP_UNDER = float(os.environ.get("AUTO_SKIP_UNDER", "0"))
+
+
+def restore_auto_skipped_v1():
+    """Put every import the auto skip moved to Skipped back into Uploaded (or New for clients who approve)."""
+    data = load()
+    if data.get("restore_auto_skipped_v1") == 1:
+        return
+    for cid, leads in data.get("leads", {}).items():
+        approve = bool((data["clients"].get(cid, {}).get("icp") or {}).get("needs_approval"))
+        for l in leads.values():
+            if l.get("status") == "skipped" and "on import" in (l.get("skip_reason") or ""):
+                l["status"] = "new" if approve else "uploaded"
+                l.pop("skip_reason", None)
+    data["restore_auto_skipped_v1"] = 1
+    save()
 
 
 def auto_skip_low(cid, keys):
@@ -2581,6 +2598,8 @@ def auto_skip_low(cid, keys):
     scored = [leads[k]["score"] for k in keys if k in leads and isinstance(leads[k].get("score"), (int, float))]
     if len(scored) >= 10 and sum(x < AUTO_SKIP_UNDER for x in scored) > 0.8 * len(scored):
         return 0  # almost the whole file under 4 means the scoring went wrong (AI out of credit), not the leads
+    if AUTO_SKIP_UNDER <= 0:
+        return 0
     n = 0
     for k in keys:
         l = leads.get(k)
@@ -4370,6 +4389,7 @@ def healthz():
 
 
 tradegauge_people_v1()
+restore_auto_skipped_v1()
 
 
 TG_CAMPAIGN = "38cd45d7-3862-468a-a5cc-c66c777aea12"  # dg's TradeGauge Instantly campaign, set 22 Dec 2026
