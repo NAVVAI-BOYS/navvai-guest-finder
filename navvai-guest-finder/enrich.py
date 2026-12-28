@@ -380,13 +380,42 @@ def enrich(leads, icp, log):
             read += 1
             lead["domain"] = lead.get("domain") or site["domain"]
         lead["website"] = site["domain"] if site else lead.get("domain", "")
+        if lead.get("lane") != "hiring" or lead.get("source") == "import":
+            lead["domain_check"] = domain_check(lead, site)
+            if lead["domain_check"]["code"] == "other_site":  # theirs did not load and a site naming them did: use it
+                lead["domain_check"]["note"] = lead["domain_check"]["note"].replace(" looks like theirs", " names them, so the lead now uses it")
+                lead["domain"] = site["domain"]
         lead["what_they_do"] = what_they_do(lead, site)
         lead["score"], lead["band"], lead["score_reasons"] = score(lead, icp, site)
         if icp.get("segments"):
             lead["segment"] = segment(lead, site)
         lead.pop("site_links", None)
-        lead.pop("ai", None)
+        lead["ai_read"] = bool(lead.pop("ai", None))  # scored with the AI read, not just the rules
     log(f"Read {read} of {len(leads)} company websites and scored each lead against the ICP")
+
+
+PARKED = re.compile(r"domain (?:name )?(?:is |may be )?for sale|buy this domain|this domain (?:has expired|is parked|is available)"
+                    r"|parked (?:free|domain|by)|parkingcrew|sedoparking|hugedomains|afternic|dan\.com/buy|"
+                    r"domain has been registered|godaddy\.com/domainsearch|future home of something", re.I)
+
+
+def domain_check(lead, site):
+    """Is the domain on the lead really this company's live website? Checked on import, before any email credits:
+    a parked or for sale domain is skipped by Find emails; the rest are flags to look at."""
+    dom = (lead.get("domain") or "").lower().replace("www.", "")
+    if not dom:
+        return {"code": "none", "note": "No domain on this lead"}
+    if not site:
+        return {"code": "no_load", "note": f"{dom} did not load. It may block robots, or it may be wrong"}
+    blob = (site.get("title", "") + " " + site.get("about", "") + " " + site.get("text", "")[:4000])
+    if PARKED.search(blob) and len(site.get("text", "")) < 3000:
+        return {"code": "parked", "note": f"{dom} is parked or for sale, so it is not their website"}
+    if site["domain"].lower().replace("www.", "") != dom:
+        return {"code": "other_site", "note": f"{dom} did not load, {site['domain']} looks like theirs"}
+    words = [w for w in norm_company(lead.get("company", "")).split() if len(w) > 2]
+    if words and not any(w in blob.lower() for w in words):
+        return {"code": "other_company", "note": f"{dom} does not mention {lead.get('company')}, it may be another company"}
+    return {"code": "ok", "note": ""}
 
 
 def _client_domain(lead, icp):

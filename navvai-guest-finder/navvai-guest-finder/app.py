@@ -2304,7 +2304,15 @@ def seen_list(token):
         for e in data["contacted"].get(cid, []):
             if e.get("name"):
                 names.setdefault(e["name"], e["name"] + (f" | {e['company']}" if e.get("company") else ""))
-    out = [f"NAMES ALREADY IN THE GUEST FINDER OR CONTACTED ({len(names)}), one per line as name | firm:"]
+    # people already leads for another client: one person never gets two podcast invites from us
+    for ocid, leads in data["leads"].items():
+        if ocid in cids:
+            continue
+        oname = data["clients"].get(ocid, {}).get("name", "")
+        for l in leads.values():
+            if l.get("lane") in PERSON_LANES and l.get("name"):
+                names.setdefault(norm(l["name"]), f"{l['name']} | {l.get('company', '')} | lead for {oname}".replace(" |  |", " |"))
+    out = [f"NAMES ALREADY IN THE GUEST FINDER (THIS CLIENT OR ANOTHER) OR CONTACTED ({len(names)}), one per line as name | firm:"]
     out += sorted(names.values(), key=str.lower)
     out += ["", f"SOURCE PAGES ALREADY READ ({len(pages)}):"] + sorted(pages)
     return Response("\n".join(out), mimetype="text/plain")
@@ -2402,6 +2410,15 @@ def _engagement_kind(label):
     return "event"
 
 
+def slice_of(file_name):
+    """The run's slice from a scheduled run's file name: 2026-12-28_PH_Podcasts.csv gives Podcasts."""
+    base = re.sub(r"\.(csv|xlsx)$", "", os.path.basename(file_name or ""), flags=re.I)
+    parts = [x for x in base.split("_") if x]
+    if len(parts) >= 3 and re.match(r"20\d\d-\d\d-\d\d$", parts[0]):
+        return " ".join(parts[2:])[:40]
+    return ""
+
+
 def import_rows(cid, rows, source_name):
     """Turn rows from a lead file (the scheduled TradeGauge runs, or any CSV with a name and firm) into podcast lane
     leads for this client, so they go through Find emails, Write emails and Send like everyone else.
@@ -2482,11 +2499,15 @@ def import_rows(cid, rows, source_name):
             "firm_type": _col(raw, "firm_type"), "firm_size": _col(raw, "firm_size"), "est_staff": _col(raw, "est_staff"),
             "recency": _col(raw, "recency"),
             # where the lead came from; the job ad stays here and never reaches the email writer
-            "imported": {"group": _col(raw, "group"), "file": source_name, "date": today,
+            "imported": {"group": _col(raw, "group"), "file": source_name, "date": today, "slice": slice_of(source_name),
                          "job_title": _col(raw, "job_title"), "job_url": _col(raw, "job_url")},
+            # why the run picked them: shown on the card, never written into the email
+            "signal": _col(raw, "signal"), "fit_note": _col(raw, "fit_note"),
             # imports wait in Uploaded: scored, emails found and written there, then moved to Ready to send by hand
             "status": "uploaded", "first_seen": now(), "updated": now(), "notes": "",
         }
+        if (data["clients"][cid].get("icp") or {}).get("needs_approval"):
+            lead["status"] = "new"  # clients who approve every person (SitePro): into New, ready for Send all for approval
         g = lead["imported"]["group"].lower()
         if g and data["clients"][cid]["name"].strip().lower() == "tradegauge":
             lead["group"] = ("Valuation firms" if "valuation" in g or lead["firm_type"].lower() == "valuation"
@@ -2546,6 +2567,32 @@ def score_uploaded(cid, keys):
         while RUNS.get(side(cid), {}).get("running"):
             time.sleep(20)  # wait for any email job on this client to finish
         do_rescore(cid, "podcast", keys[i:i + 200])
+        auto_skip_low(cid, keys[i:i + 200])
+
+
+AUTO_SKIP_UNDER = float(os.environ.get("AUTO_SKIP_UNDER", "4"))
+
+
+def auto_skip_low(cid, keys):
+    """Imports that score under 4 move straight to Skipped, so Uploaded only holds people worth reading."""
+    leads = load()["leads"].get(cid, {})
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        return 0  # scores without the AI judgment run low, so they are not a fair reason to skip anyone
+    scored = [leads[k]["score"] for k in keys if k in leads and isinstance(leads[k].get("score"), (int, float))]
+    if len(scored) >= 10 and sum(x < AUTO_SKIP_UNDER for x in scored) > 0.8 * len(scored):
+        return 0  # almost the whole file under 4 means the scoring went wrong (AI out of credit), not the leads
+    n = 0
+    for k in keys:
+        l = leads.get(k)
+        if l and l["status"] in ("uploaded", "new") and l.get("source") == "import" \
+                and isinstance(l.get("score"), (int, float)) and l["score"] < AUTO_SKIP_UNDER \
+                and l.get("ai_read"):  # never skip on a rules only score, e.g. when Anthropic is out of credit
+            l["status"], l["updated"] = "skipped", now()
+            l["skip_reason"] = f"Scored {l['score']:.1f} on import, under {AUTO_SKIP_UNDER:g}"
+            n += 1
+    if n:
+        save()
+    return n
 
 
 def _rows_from_request():
@@ -3419,6 +3466,11 @@ def do_find_emails(cid, lane, keys):
         # never spend credits twice: a lead that already has an email, or was already sent, is left alone
         has = [l for l in rows if any(p.get("email") for p in l.get("contacts", [])) or l.get("status") == "contacted"]
         rows = [l for l in rows if l not in has]
+        parked = [l for l in rows if (l.get("domain_check") or {}).get("code") == "parked"]
+        if parked:
+            rows = [l for l in rows if l not in parked]
+            log(f"Left out {plural_s(len(parked), 'lead')} whose website is parked or for sale, so no credits were used. "
+                "Fix the domain on the lead, or skip them")
         if has:
             log(f"Skipped {plural_s(len(has), 'lead')} that already {'has' if len(has) == 1 else 'have'} an email, so no credits were used on "
                 + ("it" if len(has) == 1 else "them"))
@@ -3912,6 +3964,135 @@ def write_emails(cid):
         return jsonify(error="Add the show name and the sender's name in ICP and settings, under Invite emails"), 400
     threading.Thread(target=do_write_emails, args=(cid, body.get("lane", "podcast"), body.get("keys") or []), daemon=True).start()
     return jsonify(started=True)
+
+
+def do_prepare(cid, lane, keys):
+    """Prepare a batch in one press: find the emails, then write the invite for everyone with an email.
+    Nothing is sent: the batch stays where it is for D to read, then Move to Ready to send."""
+    do_find_emails(cid, lane, keys)
+    run = RUNS[side(cid)]
+    run["running"] = True
+    lines = run["log"]
+
+    def log(m):
+        lines.append(f"{time.strftime('%H:%M:%S')} {m}")
+
+    try:
+        leads = load()["leads"].get(cid, {})
+        got = [k for k in keys if k in leads and leads[k]["status"] in ("uploaded", "ready")
+               and any(p.get("email") for p in leads[k].get("contacts", []))]
+        if got and os.environ.get("ANTHROPIC_API_KEY"):
+            log(f"Now writing the emails for the {plural_s(len(got), 'lead')} with an email")
+            write_emails_into(cid, lane, got, log)
+        elif not got:
+            log("No emails found in this batch, so nothing to write")
+        log(f"Prepared {plural_s(len(got), 'lead')}. Nothing was sent: read the emails, then press Move to Ready to send")
+    except Exception as e:  # noqa: BLE001
+        log(f"Stopped: {e}")
+    finally:
+        run["running"] = False
+
+
+@app.post("/api/clients/<cid>/prepare")
+def prepare(cid):
+    c = client_or_404(cid)
+    body = request.get_json(silent=True) or {}
+    keys = body.get("keys") or []
+    if not keys:
+        return jsonify(error="Nothing left to prepare in this list"), 400
+    if side_busy(cid):
+        return jsonify(error="Already finding or writing emails for this client. Wait for it to finish"), 409
+    if not os.environ.get("ANYMAILFINDER_API_KEY"):
+        return jsonify(error="Add ANYMAILFINDER_API_KEY in Render to find emails here"), 400
+    if not c["icp"].get("invite_show") or not c["icp"].get("invite_sender"):
+        return jsonify(error="Add the show name and the sender's name in ICP and settings, under Invite emails"), 400
+    threading.Thread(target=do_prepare, args=(cid, body.get("lane", "podcast"), keys), daemon=True).start()
+    return jsonify(started=True, count=len(keys))
+
+
+def _show_name(l):
+    ev = (l.get("evidence") or [{}])[0]
+    lab = (ev.get("label") or "").split(": ")[0]
+    lab = re.split(r"\s+on\s+", lab, maxsplit=1)[0].strip()
+    return lab[:80]
+
+
+def _slice_name(l):
+    imp = l.get("imported") or {}
+    if l.get("source") == "import":
+        return imp.get("slice") or imp.get("group") or "Uploaded file"
+    return {"hiring": "App search: hiring", "companies": "App search: companies"}.get(l.get("source") if l.get("source") == "companies" else l.get("lane"), "App search: podcasts and speakers")
+
+
+def source_results(cid, since=""):
+    """Found, skipped, sent and replied for each run slice and each show or event, so the runs can lean into what gets yeses."""
+    leads = [l for l in load()["leads"].get(cid, {}).values() if (l.get("first_seen") or "") >= since]
+
+    def tally(keyf, min_sent=0):
+        t = {}
+        for l in leads:
+            k = keyf(l)
+            if not k:
+                continue
+            r = t.setdefault(k, {"name": k, "found": 0, "skipped": 0, "sent": 0, "replied": 0, "scores": []})
+            r["found"] += 1
+            r["skipped"] += l["status"] == "skipped"
+            sent = l["status"] == "contacted" or bool(l.get("sent"))
+            r["sent"] += sent
+            r["replied"] += bool(sent and l.get("replied"))
+            if isinstance(l.get("score"), (int, float)):
+                r["scores"].append(l["score"])
+        out = []
+        for r in t.values():
+            sc = r.pop("scores")
+            r["avg_score"] = round(sum(sc) / len(sc), 1) if sc else None
+            r["reply_rate"] = round(100 * r["replied"] / r["sent"]) if r["sent"] else None
+            if r["sent"] >= min_sent:
+                out.append(r)
+        return sorted(out, key=lambda r: (-(r["reply_rate"] or 0), -r["sent"], -r["found"]))
+
+    return {"slices": tally(_slice_name), "shows": tally(_show_name)[:40],
+            "signals": tally(lambda l: l.get("signal") or ("Hiring" if l.get("lane") == "hiring" else "Speaker only"))}
+
+
+@app.get("/api/clients/<cid>/source-results")
+def source_results_route(cid):
+    client_or_404(cid)
+    return jsonify(**source_results(cid))
+
+
+@app.get("/review/<token>")
+def weekly_review(token):
+    """The week's leads for one client as plain text, for the Sunday quality check: every lead found in the last
+    N days with its slice, signal, score, status and fit note, then the results by slice and show."""
+    if not hmac.compare_digest(token, lookup_token()):
+        return Response("Not found", status=404)
+    want = (request.args.get("client") or "").strip().lower()
+    days = max(1, min(60, int(request.args.get("days") or 7)))
+    data = load()
+    cid = next((k for k, c in data["clients"].items() if c["name"].strip().lower() == want), None)
+    if not cid:
+        return Response("Clients: " + ", ".join(c["name"] for c in data["clients"].values()), status=404, mimetype="text/plain")
+    since = time.strftime("%Y-%m-%d", time.gmtime(time.time() - days * 86400))
+    rows = sorted([l for l in data["leads"].get(cid, {}).values() if (l.get("first_seen") or "") >= since],
+                  key=lambda l: l.get("first_seen") or "", reverse=True)
+    out = [f"{data['clients'][cid]['name']}: {len(rows)} leads found since {since}", "",
+           "found | slice | group | signal | score | status | title | company | domain | domain check | engagement | fit note"]
+    for l in rows:
+        dc = l.get("domain_check") or {}
+        out.append(" | ".join(str(x) for x in (
+            (l.get("first_seen") or "")[:10], _slice_name(l), l.get("group", ""), l.get("signal", ""),
+            "" if l.get("score") is None else round(l["score"], 1),
+            LOOKUP_STATUS.get(l["status"], l["status"]) + (f" ({l['skip_reason']})" if l.get("skip_reason") else ""),
+            l.get("title", ""), l.get("company", ""), l.get("domain", ""), dc.get("code", ""),
+            _show_name(l), l.get("fit_note", ""))))
+    res = source_results(cid)
+    for part, title in (("slices", "RESULTS BY SLICE (all time)"), ("signals", "RESULTS BY SIGNAL (all time)"),
+                        ("shows", "RESULTS BY SHOW OR EVENT (all time, top 40)")):
+        out += ["", title, "name | found | skipped | sent | replied | reply rate | average score"]
+        out += [f"{r['name']} | {r['found']} | {r['skipped']} | {r['sent']} | {r['replied']} | "
+                f"{'' if r['reply_rate'] is None else str(r['reply_rate']) + '%'} | {r['avg_score'] or ''}" for r in res[part]]
+    return Response("\n".join(out), mimetype="text/plain")
 
 
 @app.post("/api/clients/<cid>/draft")
