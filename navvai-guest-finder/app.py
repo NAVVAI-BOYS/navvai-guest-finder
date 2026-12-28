@@ -4124,7 +4124,10 @@ def weekly_review(token):
     ss = store.SAVE_STATE
     out = [f"{data['clients'][cid]['name']}: {len(rows)} leads found since {since}",
            f"Storage: last saved to disk {ss['last_ok'] or 'not since this start'}"
-           + ("\nReconcile: " + " / ".join((data.get("reconcile_v1") or {}).get("report") or ["not run yet"]))
+           + ("\nReconcile: " + " / ".join((data.get("reconcile_v1") or {}).get("report")
+                                           or [("running" if RECONCILE_STATE["running"] else "not run yet")
+                                               + (" (last try FAILED: " + RECONCILE_STATE["error"].strip().splitlines()[-1][:200] + ")"
+                                                  if RECONCILE_STATE["error"] else "")]))
            + (f", {ss['fails']} failed saves in a row ({ss['last_error'][:120]})" if ss["fails"] else ""), "",
            "found | slice | group | signal | score | status | title | company | domain | domain check | engagement | fit note"]
     for l in rows:
@@ -4434,30 +4437,80 @@ def reconcile_v1():
                 report.append(f"{c['name']}: could not read Instantly campaign {camp[:8]}: {str(e)[:120]}")
         if not got:
             continue
-        emails = {g["email"].lower() for g in got if g.get("email")}
-        name_dom = {(norm(f"{g['first_name']} {g['last_name']}"), norm_domain(g.get("website") or g["email"].split("@")[-1]))
-                    for g in got if g.get("first_name")}
-        marked = 0
-        for l in data["leads"].get(cid, {}).values():
-            if l["status"] == "contacted":
-                continue
-            hit = any((p.get("email") or "").lower() in emails for p in l.get("contacts", []))
-            if not hit and l.get("name"):
-                hit = (norm(l["name"]), norm_domain(l.get("domain", ""))) in name_dom
-            if hit:
-                l["status"], l["sent"] = "contacted", l.get("sent") or now()
-                l["restored_sent"] = "from Instantly after the Dec 2026 save bug"
-                marked += 1
-        added = add_contacted(cid, [{"email": g["email"], "name": f"{g['first_name']} {g['last_name']}".strip(),
-                                     "company": g["company_name"], "domain": g["website"]} for g in got],
-                              "synced from Instantly after the Dec 2026 save bug")
+        try:
+            marked, added = _reconcile_client(data, cid, got)
+        except Exception as e:  # noqa: BLE001
+            report.append(f"{c['name']}: could not match Instantly leads: {type(e).__name__} {str(e)[:120]}")
+            continue
         report.append(f"{c['name']}: {len(got)} people in Instantly; {marked} leads marked Sent, {added} added to Contacted")
     data["reconcile_v1"] = {"date": now(), "report": report}
     save()
     print("RECONCILE " + " / ".join(report), flush=True)
 
 
-threading.Thread(target=lambda: (time.sleep(20), reconcile_v1()), daemon=True).start()
+def _reconcile_client(data, cid, got):
+    if True:
+        emails = {g["email"].lower() for g in got if g.get("email")}
+        emails.discard("")
+        name_dom = {(norm(f"{g.get('first_name') or ''} {g.get('last_name') or ''}"),
+                     norm_domain(g.get("website") or (g.get("email") or "").split("@")[-1]))
+                    for g in got if g.get("first_name")}
+        marked = 0
+        for l in data["leads"].get(cid, {}).values():
+            if l.get("status") == "contacted":
+                continue
+            hit = any(((p or {}).get("email") or "").lower() in emails for p in (l.get("contacts") or []))
+            if not hit and l.get("name"):
+                hit = (norm(l["name"]), norm_domain(l.get("domain", ""))) in name_dom
+            if hit:
+                l["status"], l["sent"] = "contacted", l.get("sent") or now()
+                l["restored_sent"] = "from Instantly after the Dec 2026 save bug"
+                marked += 1
+        data.setdefault("contacted", {})
+        added = add_contacted(cid, [{"email": g.get("email") or "", "name": f"{g.get('first_name') or ''} {g.get('last_name') or ''}".strip(),
+                                     "company": g.get("company_name") or "", "domain": g.get("website") or ""} for g in got],
+                              "synced from Instantly after the Dec 2026 save bug")
+        return marked, added
+
+
+RECONCILE_STATE = {"running": False, "error": "", "started": ""}
+
+
+def run_reconcile(force=False):
+    """Runs reconcile_v1 once, recording any crash so /review shows it instead of failing silently."""
+    import traceback
+    if RECONCILE_STATE["running"]:
+        return "already running"
+    RECONCILE_STATE.update(running=True, error="", started=now())
+    try:
+        if force:
+            load().pop("reconcile_v1", None)
+        reconcile_v1()
+        return "done"
+    except Exception:  # noqa: BLE001
+        RECONCILE_STATE["error"] = traceback.format_exc()[-1500:]
+        print("RECONCILE FAILED " + RECONCILE_STATE["error"], flush=True)
+        return "failed"
+    finally:
+        RECONCILE_STATE["running"] = False
+
+
+@app.get("/reconcile/<token>")
+def reconcile_route(token):
+    """Private: run the Dec 2026 clean up now (in the background) and show its state."""
+    if not hmac.compare_digest(token, lookup_token()):
+        return Response("Not found", status=404)
+    if request.args.get("run") == "1" and not RECONCILE_STATE["running"] and not load().get("reconcile_v1"):
+        threading.Thread(target=run_reconcile, daemon=True).start()
+        time.sleep(1)
+    rep = (load().get("reconcile_v1") or {})
+    lines = [f"running: {RECONCILE_STATE['running']} (started {RECONCILE_STATE['started'] or 'never'})",
+             "report: " + (" / ".join(rep.get("report") or []) or "none yet"),
+             "error: " + (RECONCILE_STATE["error"] or "none")]
+    return Response("\n".join(lines), mimetype="text/plain")
+
+
+threading.Thread(target=lambda: (time.sleep(20), run_reconcile()), daemon=True).start()
 
 
 TG_CAMPAIGN = "38cd45d7-3862-468a-a5cc-c66c777aea12"  # dg's TradeGauge Instantly campaign, set 22 Dec 2026
