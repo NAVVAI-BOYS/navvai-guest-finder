@@ -4,6 +4,7 @@ import copy
 import csv
 import hmac
 import io
+import json
 import os
 import re
 import secrets
@@ -4123,6 +4124,7 @@ def weekly_review(token):
     ss = store.SAVE_STATE
     out = [f"{data['clients'][cid]['name']}: {len(rows)} leads found since {since}",
            f"Storage: last saved to disk {ss['last_ok'] or 'not since this start'}"
+           + ("\nReconcile: " + " / ".join((data.get("reconcile_v1") or {}).get("report") or ["not run yet"]))
            + (f", {ss['fails']} failed saves in a row ({ss['last_error'][:120]})" if ss["fails"] else ""), "",
            "found | slice | group | signal | score | status | title | company | domain | domain check | engagement | fit note"]
     for l in rows:
@@ -4390,6 +4392,72 @@ def healthz():
 
 tradegauge_people_v1()
 restore_auto_skipped_v1()
+
+
+def reconcile_v1():
+    """One time clean up after the 22 to 28 Dec 2026 save bug, which rolled the app back to 22 Dec:
+    1. SitePro: the 471 leads on the 7 Dec approval sheet go back to Awaiting approval (they had fallen back to New).
+    2. Every client with an Instantly campaign: anyone already in that campaign is marked Sent and added to Contacted,
+       so nobody sent between 22 and 28 Dec is invited twice. Matched on email, or on name plus company domain.
+    The report shows at the top of /review."""
+    data = load()
+    if data.get("reconcile_v1"):
+        return
+    report = []
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "sitepro_sent_for_approval.json")) as f:
+            refs = json.load(f)
+    except Exception:  # noqa: BLE001
+        refs = []
+    for cid, c in data["clients"].items():
+        if c["name"].strip().lower() != "sitepro":
+            continue
+        leads = data["leads"].get(cid, {})
+        n = 0
+        for ref in refs:
+            l = leads.get(ref)
+            if l and l["status"] in ("new", "exported", "uploaded") and not l.get("approval"):
+                l["status"] = "awaiting"
+                l["approval_sent"] = l.get("approval_sent") or "2026-12-07T21:55:00Z"
+                n += 1
+        report.append(f"SitePro: {n} of {len(refs)} leads on the 7 Dec approval sheet put back in Awaiting approval")
+    for cid, c in data["clients"].items():
+        key = (c.get("instantly") or {}).get("api_key") or os.environ.get("INSTANTLY_API_KEY", "")
+        camps = {v for k, v in (c.get("instantly") or {}).items() if k.endswith("_campaign") and v}
+        if not key or not camps:
+            continue
+        got = []
+        for camp in camps:
+            try:
+                got += sources.instantly_list_leads(key, camp, max_pages=300)
+            except Exception as e:  # noqa: BLE001
+                report.append(f"{c['name']}: could not read Instantly campaign {camp[:8]}: {str(e)[:120]}")
+        if not got:
+            continue
+        emails = {g["email"].lower() for g in got if g.get("email")}
+        name_dom = {(norm(f"{g['first_name']} {g['last_name']}"), norm_domain(g.get("website") or g["email"].split("@")[-1]))
+                    for g in got if g.get("first_name")}
+        marked = 0
+        for l in data["leads"].get(cid, {}).values():
+            if l["status"] == "contacted":
+                continue
+            hit = any((p.get("email") or "").lower() in emails for p in l.get("contacts", []))
+            if not hit and l.get("name"):
+                hit = (norm(l["name"]), norm_domain(l.get("domain", ""))) in name_dom
+            if hit:
+                l["status"], l["sent"] = "contacted", l.get("sent") or now()
+                l["restored_sent"] = "from Instantly after the Dec 2026 save bug"
+                marked += 1
+        added = add_contacted(cid, [{"email": g["email"], "name": f"{g['first_name']} {g['last_name']}".strip(),
+                                     "company": g["company_name"], "domain": g["website"]} for g in got],
+                              "synced from Instantly after the Dec 2026 save bug")
+        report.append(f"{c['name']}: {len(got)} people in Instantly; {marked} leads marked Sent, {added} added to Contacted")
+    data["reconcile_v1"] = {"date": now(), "report": report}
+    save()
+    print("RECONCILE " + " / ".join(report), flush=True)
+
+
+threading.Thread(target=lambda: (time.sleep(20), reconcile_v1()), daemon=True).start()
 
 
 TG_CAMPAIGN = "38cd45d7-3862-468a-a5cc-c66c777aea12"  # dg's TradeGauge Instantly campaign, set 22 Dec 2026
