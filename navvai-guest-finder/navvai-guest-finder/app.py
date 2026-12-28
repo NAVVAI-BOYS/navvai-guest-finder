@@ -4076,7 +4076,10 @@ def weekly_review(token):
     since = time.strftime("%Y-%m-%d", time.gmtime(time.time() - days * 86400))
     rows = sorted([l for l in data["leads"].get(cid, {}).values() if (l.get("first_seen") or "") >= since],
                   key=lambda l: l.get("first_seen") or "", reverse=True)
-    out = [f"{data['clients'][cid]['name']}: {len(rows)} leads found since {since}", "",
+    ss = store.SAVE_STATE
+    out = [f"{data['clients'][cid]['name']}: {len(rows)} leads found since {since}",
+           f"Storage: last saved to disk {ss['last_ok'] or 'not since this start'}"
+           + (f", {ss['fails']} failed saves in a row ({ss['last_error'][:120]})" if ss["fails"] else ""), "",
            "found | slice | group | signal | score | status | title | company | domain | domain check | engagement | fit note"]
     for l in rows:
         dc = l.get("domain_check") or {}
