@@ -2304,6 +2304,21 @@ LOOKUP_STATUS = {"new": "New, not sent yet", "awaiting": "Waiting for client app
                  "exported": "Exported", "skipped": "Skipped"}
 
 
+_DEAL_TITLE = re.compile(r"transaction|\btas\b|diligence|quality of earnings|\bqoe\b|m ?& ?a\b|merger|acquisition|valuation|\bdeals?\b|"
+                         r"corporate finance|capital markets|financial advisory|investment banking|restructur|\bexit|buy ?side|sell ?side|private equity", re.I)
+_JUNIOR_TITLE = re.compile(r"analyst|\bassociate\b(?!.*(partner|director))|\bstaff\b|intern|coordinator|assistant", re.I)
+
+
+def _is_deal_title(t):
+    return bool(t) and bool(_DEAL_TITLE.search(t)) and not _JUNIOR_TITLE.search(t)
+
+
+def _firm_count_key(company):
+    c = re.sub(r"\(.*?\)", " ", (company or "").lower()).replace("&", " ")
+    c = re.sub(r"\b(llp|llc|pllc|ps|pc|cpas?|inc|ltd|co|company|group|advisors?|advisory|and|the|us|usa)\b", " ", c)
+    return re.sub(r"[^a-z0-9]", "", c)
+
+
 @app.get("/seen/<token>")
 def seen_list(token):
     """Everyone a client already has, and every page they were found on, as plain text at the same private address as
@@ -2315,11 +2330,18 @@ def seen_list(token):
     cids = [cid for cid, c in data["clients"].items() if not want or c["name"].strip().lower() == want]
     if not cids:
         return Response("No client by that name", status=404, mimetype="text/plain")
-    names, pages = {}, set()
+    names, pages, firms = {}, set(), {}
     for cid in cids:
         for l in data["leads"].get(cid, {}).values():
             if l.get("lane") in PERSON_LANES and l.get("name"):
-                names.setdefault(norm(l["name"]), f"{l['name']} | {l.get('company', '')}".strip(" |"))
+                names.setdefault(norm(l["name"]), " | ".join([l["name"], l.get("company", "") or "no firm",
+                    l.get("title", "") or "no title", "added " + ((l.get("first_seen") or "")[:10] or "unknown")]))
+                fk = _firm_count_key(l.get("company", ""))
+                if fk:
+                    fc = firms.setdefault(fk, {"name": l.get("company", ""), "all": 0, "deal": 0, "since29": 0})
+                    fc["all"] += 1
+                    fc["deal"] += 1 if _is_deal_title(l.get("title", "")) else 0
+                    fc["since29"] += 1 if (l.get("first_seen") or "") >= "2026-12-29" else 0
             for ev in l.get("evidence") or []:
                 if ev.get("url"):
                     pages.add(ev["url"].split("#")[0])
@@ -2334,8 +2356,12 @@ def seen_list(token):
         for l in leads.values():
             if l.get("lane") in PERSON_LANES and l.get("name"):
                 names.setdefault(norm(l["name"]), f"{l['name']} | {l.get('company', '')} | lead for {oname}".replace(" |  |", " |"))
-    out = [f"NAMES ALREADY IN THE GUEST FINDER (THIS CLIENT OR ANOTHER) OR CONTACTED ({len(names)}), one per line as name | firm:"]
+    out = [f"NAMES ALREADY IN THE GUEST FINDER (THIS CLIENT OR ANOTHER) OR CONTACTED ({len(names)}), one per line as "
+           "name | firm | title | added date (this client's leads), or name | firm (contacted), or name | firm | lead for another client:"]
     out += sorted(names.values(), key=str.lower)
+    out += ["", f"FIRM COUNTS FOR THIS CLIENT ({len(firms)} firms), one per line as firm | people in total | deal people "
+            "(title shows TAS, due diligence, QoE, M&A, valuation or transaction work) | added since 29 December 2026:"]
+    out += [f"{f['name']} | {f['all']} | {f['deal']} | {f['since29']}" for f in sorted(firms.values(), key=lambda f: (-f["all"], f["name"].lower()))]
     out += ["", f"SOURCE PAGES ALREADY READ ({len(pages)}):"] + sorted(pages)
     return Response("\n".join(out), mimetype="text/plain")
 
