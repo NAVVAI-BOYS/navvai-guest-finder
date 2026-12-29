@@ -4306,6 +4306,7 @@ def weekly_review(token):
                                                + (" (last try FAILED: " + RECONCILE_STATE["error"].strip().splitlines()[-1][:200] + ")"
                                                   if RECONCILE_STATE["error"] else "")]))
            + (f", {ss['fails']} failed saves in a row ({ss['last_error'][:120]})" if ss["fails"] else "")
+           + ("\nPast contacts: " + data["tg_past_contacts_v1_report"] if data.get("tg_past_contacts_v1_report") else "")
            + "\nSpeaker hiring check of older leads: " + (" / ".join((data.get("hiring_backfill_v1") or {}).get("report") or []) or ("running" if BG.get("backfill") and BG["backfill"].is_alive() else "not done yet"))
            + "\nJob re-check: " + (lambda j: f"{j['date'][:10]}, {j.get('checked', 0)} checked, {j.get('dropped', 0)} lost the tag" if j else "not done yet")(data.get("job_recheck")), "",
            "found | slice | group | signal | score | status | title | company | domain | domain check | engagement | fit note"]
@@ -4565,6 +4566,54 @@ def sync_instantly(cid):
     return jsonify(added=total, errors=errors, total=len(load()["contacted"].get(cid, [])))
 
 
+# dg, 29 Dec 2026: TradeGauge's old Instantly campaign lists move to Past contacts (emailed before, so the Instantly
+# "already in workspace" skip must be off for them), and firms dg is already talking to (his 22 Dec list) go to Skipped.
+TG_PAST_LISTS = {"cpa custom", "cpa firms", "cpa speakers", "cpa non speakers", "lenders"}
+TG_IN_TALKS = [("Miller Cooper", ("miller cooper", "millercooper")), ("CLA", ("cla", "claconnect", "cliftonlarsonallen")),
+               ("SC&H", ("sc h", "sch", "schgroup")), ("BMF", ("bmf",)), ("Viking", ("viking",)), ("GHJ", ("ghj",)),
+               ("Blue River", ("blue river", "blueriver")), ("Treewalk", ("treewalk",)), ("TobinLeff", ("tobinleff", "tobin leff")),
+               ("Murphy Business", ("murphy business", "murphybusiness")), ("Socorro Partners", ("socorro",)),
+               ("EY", ("ey", "ernst young")), ("Baker Newman Noyes", ("baker newman noyes", "bnncpa")), ("Aprio", ("aprio",)),
+               ("Citrin Cooperman", ("citrin cooperman", "citrincooperman")), ("EisnerAmper", ("eisneramper", "eisner amper", "eisner advisory"))]
+
+
+def _in_talks_firm(l):
+    name = " " + re.sub(r"[^a-z0-9]+", " ", (l.get("company") or "").lower().replace("&", " ")).strip() + " "
+    dom = (l.get("domain") or "").lower().split(".")[0]
+    for label, keys in TG_IN_TALKS:
+        for k in keys:
+            if name.startswith(" " + k + " ") or dom == k.replace(" ", ""):
+                return label
+    return ""
+
+
+def tg_past_contacts_v1():
+    data = load()
+    if data.get("tg_past_contacts_v1") == 1:
+        return
+    moved = skipped = 0
+    for cid, c in data["clients"].items():
+        if c["name"].strip().lower() != "tradegauge":
+            continue
+        for l in data["leads"].get(cid, {}).values():
+            if l.get("status") not in ("uploaded", "new"):
+                continue
+            imp = l.get("imported") or {}
+            firm = _in_talks_firm(l)
+            if firm:
+                l["status"] = "skipped"
+                l["skip_reason"] = f"already in talks with {firm} (dg, 22 Dec 2026)"
+                skipped += 1
+            elif l.get("status") == "uploaded" and l.get("source") == "import" and not imp.get("slice") \
+                    and (imp.get("group") or "").strip().lower() in TG_PAST_LISTS:
+                l["recontact"] = True
+                moved += 1
+    data["tg_past_contacts_v1"] = 1
+    data["tg_past_contacts_v1_report"] = f"TradeGauge: {moved} leads from old Instantly campaigns moved to Past contacts, {skipped} at firms already in talks moved to Skipped"
+    save()
+    print("PAST CONTACTS", data["tg_past_contacts_v1_report"], flush=True)
+
+
 # ------------------------------------------------------------------ pages
 
 @app.get("/healthz")
@@ -4575,6 +4624,7 @@ def healthz():
 tradegauge_people_v1()
 restore_auto_skipped_v1()
 signal_from_group_v1()
+tg_past_contacts_v1()
 
 
 def reconcile_v1():
