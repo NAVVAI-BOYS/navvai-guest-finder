@@ -4283,6 +4283,24 @@ def source_results_route(cid):
     return jsonify(**source_results(cid))
 
 
+def _lists_summary(leads):
+    """How many leads sit in each list right now (all time, every lane), and what the Uploaded list is made of."""
+    tabs, up = {}, {}
+    for l in leads.values():
+        t = tab_of(l)
+        tabs[t] = tabs.get(t, 0) + 1
+        if t == "uploaded":
+            imp = l.get("imported") or {}
+            k = (f"file {imp.get('file') or 'unnamed'}" if l.get("source") == "import" else f"found in the app ({l.get('lane')})") \
+                + f", first seen {(l.get('first_seen') or '')[:7] or 'unknown'}"
+            up[k] = up.get(k, 0) + 1
+    names = {"new": "New", "runs": "Scheduled runs", "uploaded": "Uploaded", "past": "Past contacts"}
+    head = "Lists now: " + ", ".join(f"{names.get(k, k)} {v}" for k, v in sorted(tabs.items(), key=lambda x: -x[1]))
+    if up:
+        head += "\nUploaded is made of: " + " / ".join(f"{k}: {v}" for k, v in sorted(up.items(), key=lambda x: -x[1])[:15])
+    return head
+
+
 @app.get("/review/<token>")
 def weekly_review(token):
     """The week's leads for one client as plain text, for the Sunday quality check: every lead found in the last
@@ -4307,6 +4325,8 @@ def weekly_review(token):
                                                   if RECONCILE_STATE["error"] else "")]))
            + (f", {ss['fails']} failed saves in a row ({ss['last_error'][:120]})" if ss["fails"] else "")
            + ("\nPast contacts: " + data["tg_past_contacts_v1_report"] if data.get("tg_past_contacts_v1_report") else "")
+           + ("\nRun slices: " + data["tg_run_slices_v1_report"] if data.get("tg_run_slices_v1_report") else "")
+           + "\n" + _lists_summary(data["leads"].get(cid, {}))
            + "\nSpeaker hiring check of older leads: " + (" / ".join((data.get("hiring_backfill_v1") or {}).get("report") or []) or ("running" if BG.get("backfill") and BG["backfill"].is_alive() else "not done yet"))
            + "\nJob re-check: " + (lambda j: f"{j['date'][:10]}, {j.get('checked', 0)} checked, {j.get('dropped', 0)} lost the tag" if j else "not done yet")(data.get("job_recheck")), "",
            "found | slice | group | signal | score | status | title | company | domain | domain check | engagement | fit note"]
@@ -4614,6 +4634,31 @@ def tg_past_contacts_v1():
     print("PAST CONTACTS", data["tg_past_contacts_v1_report"], flush=True)
 
 
+def tg_run_slices_v1():
+    """dg, 29 Dec 2026: some TradeGauge run files (the valuation slices) were not named DATE_CLIENT_SLICE.csv, so their
+    leads had no slice and sat in Uploaded. Their Group column holds the slice name (ValuationUS, ValuationCA catchup),
+    so copy it across and they show in Scheduled runs. The old campaign lists are left alone."""
+    data = load()
+    if data.get("tg_run_slices_v1") == 1:
+        return
+    n = 0
+    for cid, c in data["clients"].items():
+        if c["name"].strip().lower() != "tradegauge":
+            continue
+        for l in data["leads"].get(cid, {}).values():
+            imp = l.get("imported") or {}
+            g = (imp.get("group") or "").strip()
+            if l.get("source") == "import" and not imp.get("slice") and not l.get("recontact") and g \
+                    and g.lower() not in TG_PAST_LISTS:
+                imp["slice"] = g[:40]
+                l["imported"] = imp
+                n += 1
+    data["tg_run_slices_v1"] = 1
+    data["tg_run_slices_v1_report"] = f"TradeGauge: {n} run leads with no slice moved to Scheduled runs"
+    save()
+    print("RUN SLICES", data["tg_run_slices_v1_report"], flush=True)
+
+
 # ------------------------------------------------------------------ pages
 
 @app.get("/healthz")
@@ -4625,6 +4670,7 @@ tradegauge_people_v1()
 restore_auto_skipped_v1()
 signal_from_group_v1()
 tg_past_contacts_v1()
+tg_run_slices_v1()
 
 
 def reconcile_v1():
