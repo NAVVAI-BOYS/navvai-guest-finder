@@ -883,6 +883,9 @@ function renderLaneTabs() {
     + (() => { const n = {us: 0, ca: 0, other: 0}; (S.leads || []).forEach(l => n[ctry(l)]++); return n.other || (n.ca && n.us)
         ? `<span class="subtype">Country: ${[["usca", "US and Canada"], ["us", "US"], ["ca", "Canada"], ["other", `Other ${n.other}`], ["all", "All"]].map(([v, t]) =>
           `<button data-cty="${v}" class="${(S.cty || "usca") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : ""; })()
+    + (() => { const n = {runs: 0, past: 0}; (S.leads || []).forEach(l => n[fromOf(l)]++); return n.runs && n.past
+        ? `<span class="subtype" title="Scheduled runs: leads the nightly searches found. Past campaign files: lists you uploaded yourself">From: ${[["runs", `Scheduled runs ${n.runs}`], ["past", `Past campaign files ${n.past}`], ["all", "All"]].map(([v, t]) =>
+          `<button data-from="${v}" class="${(S.from || "runs") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : ""; })()
     + `<span class="subtype" title="Right people keeps the best people at each firm and hides the rest: up to 10 deal people at the top 100 firms and the big Canadian firms, up to 3 everywhere else. For TradeGauge, tax, audit and junior titles are hidden and deal people come first">Per firm: ${[["3", "Right people"], ["all", "All"]].map(([v, t]) =>
         `<button data-pf="${v}" class="${(S.pf || "3") === v ? "on" : ""}">${t}</button>`).join("")}</span>`
     + `<span class="subtype">Score: ${[[0, "Any"], [6, "6+"], [7, "7+"], [8, "8+"]].map(([v, t]) =>
@@ -893,6 +896,9 @@ function renderLaneTabs() {
   $$("#laneTabs [data-sub]").forEach(b => b.onclick = () => { S.sub = b.dataset.sub; renderLaneTabs(); renderLeads(); });
   $$("#laneTabs [data-co]").forEach(b => b.onclick = () => { S.co = b.dataset.co; renderLaneTabs(); renderLeads(); });
   $$("#laneTabs [data-pf]").forEach(b => b.onclick = () => { S.pf = b.dataset.pf; S.sel = new Set(); renderLaneTabs(); renderLeads(); });
+  // dg's daily amounts (29 Dec 2026): 100 a day from the scheduled runs, 60 a day from the past campaign files
+  $$("#laneTabs [data-from]").forEach(b => b.onclick = () => { S.from = b.dataset.from; S.sel = new Set();
+    if ($("#batchN")) $("#batchN").value = S.from === "past" ? 60 : 100; renderLaneTabs(); renderLeads(); });
   $$("#laneTabs [data-cty]").forEach(b => b.onclick = () => { S.cty = b.dataset.cty; S.sel = new Set(); renderLaneTabs(); renderLeads(); });
   $$("#laneTabs [data-min]").forEach(b => b.onclick = () => { S.minScore = +b.dataset.min; renderLaneTabs(); renderLeads(); });
   $$("#laneTabs [data-seg]").forEach(b => b.onclick = () => { S.seg = b.dataset.seg; renderLaneTabs(); renderLeads(); });
@@ -958,6 +964,8 @@ function ctry(l) {
   if (["ca", "can", "canada"].includes(c)) return "ca";
   return "other";
 }
+// Scheduled runs name their files DATE_CLIENT_SLICE.csv, so their leads carry a slice; lists uploaded by hand do not
+function fromOf(l) { return l.source === "import" && !(l.imported || {}).slice ? "past" : "runs"; }
 function isSH(l) { return l.signal === "Speaker hiring" || l.group === "Speaker hiring"; }
 function onList(l) { return (l.score_reasons || []).some(r => r.label === "On the client's target list"); }
 
@@ -1004,8 +1012,10 @@ function visibleLeads() {
   // the type, score and partner filters only narrow what is shown; Select all and the buttons work on what is shown
   if (S.q) return S.leads;
   const isP = S.lane !== "hiring";
+  const bothFrom = S.leads.some(x => fromOf(x) === "past") && S.leads.some(x => fromOf(x) === "runs");
   return topPerFirm(S.leads.filter(l => (!isUp() || !S.grp || S.grp === "all" || (l.group || ((client()?.name || "").toLowerCase() === "tradegauge" ? "CPA firms" : "Other")) === S.grp)
     && (S.shv !== "sh" || isSH(l))
+    && (!bothFrom || (S.from || "runs") === "all" || fromOf(l) === (S.from || "runs"))
     && ((S.cty || "usca") === "all" || ((S.cty || "usca") === "usca" ? ctry(l) !== "other" : ctry(l) === S.cty))
     && (!isP || !S.sub || S.sub === "all" || (S.sub === "pod" ? l.shows : S.sub === "post" ? l.posts : l.events))
     && (!S.minScore || (l.score || 0) >= S.minScore)
@@ -1233,7 +1243,21 @@ function hasEmail(l) { return (l.contacts || []).some(p => p.email); }
 function hasDraft(l) { return (l.contacts || []).some(p => p.draft) || !!l.draft; }
 // the list already shows newest first (found date, then talk date), so the next batch is the freshest
 // Speaker hiring leads go first in every batch (they are the best people to reach), then the list's own order
-function topBatch(list) { return [...list.filter(isSH), ...list.filter(l => !isSH(l))].slice(0, batchN()).map(l => l.key); }
+// The next batch goes wide: the best person at each firm comes before anyone's second person at a firm.
+// Order inside each round: Speaker hiring first, then (TradeGauge) smaller firms before the top 100, deal people first,
+// then the newest leads, then score.
+function topBatch(list) {
+  const tg = (client()?.name || "").toLowerCase() === "tradegauge";
+  const better = (a, b) => (isSH(b) - isSH(a))
+    || (tg ? (isTopFirm(a) - isTopFirm(b)) || (dealRank(b) - dealRank(a)) : 0)
+    || String(b.first_seen || "").localeCompare(String(a.first_seen || ""))
+    || ((b.score || 0) - (a.score || 0));
+  const byFirm = {};
+  list.forEach(l => { const k = firmKey(l); (byFirm[k] = byFirm[k] || []).push(l); });
+  const round = new Map();
+  Object.values(byFirm).forEach(g => g.sort(better).forEach((l, i) => round.set(l.key, i)));
+  return [...list].sort((a, b) => (round.get(a.key) - round.get(b.key)) || better(a, b)).slice(0, batchN()).map(l => l.key);
+}
 function pickedKeys(need) {
   if (S.sel.size || !isUp()) return [...S.sel];
   const v = visibleLeads();
