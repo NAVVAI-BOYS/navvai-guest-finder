@@ -883,6 +883,8 @@ function renderLaneTabs() {
     + (() => { const n = {us: 0, ca: 0, other: 0}; (S.leads || []).forEach(l => n[ctry(l)]++); return n.other || (n.ca && n.us)
         ? `<span class="subtype">Country: ${[["usca", "US and Canada"], ["us", "US"], ["ca", "Canada"], ["other", `Other ${n.other}`], ["all", "All"]].map(([v, t]) =>
           `<button data-cty="${v}" class="${(S.cty || "usca") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : ""; })()
+    + `<span class="subtype" title="Right people keeps the best people at each firm and hides the rest: up to 10 deal people at the top 100 firms and the big Canadian firms, up to 3 everywhere else. For TradeGauge, tax, audit and junior titles are hidden and deal people come first">Per firm: ${[["3", "Right people"], ["all", "All"]].map(([v, t]) =>
+        `<button data-pf="${v}" class="${(S.pf || "3") === v ? "on" : ""}">${t}</button>`).join("")}</span>`
     + `<span class="subtype">Score: ${[[0, "Any"], [6, "6+"], [7, "7+"], [8, "8+"]].map(([v, t]) =>
         `<button data-min="${v}" class="${(S.minScore || 0) === v ? "on" : ""}">${t}</button>`).join("")}</span>`
     + (client()?.icp?.segments ? `<span class="subtype">Type: ${[["all", "All"], ["partner", "Partners"], ["list", "On their list"], ["buyer", "Buyers"], ["other", "Other"]].map(([v, t]) =>
@@ -890,6 +892,7 @@ function renderLaneTabs() {
   $$("#laneTabs [data-lt]").forEach(b => b.onclick = () => selectLane(b.dataset.lt));
   $$("#laneTabs [data-sub]").forEach(b => b.onclick = () => { S.sub = b.dataset.sub; renderLaneTabs(); renderLeads(); });
   $$("#laneTabs [data-co]").forEach(b => b.onclick = () => { S.co = b.dataset.co; renderLaneTabs(); renderLeads(); });
+  $$("#laneTabs [data-pf]").forEach(b => b.onclick = () => { S.pf = b.dataset.pf; S.sel = new Set(); renderLaneTabs(); renderLeads(); });
   $$("#laneTabs [data-cty]").forEach(b => b.onclick = () => { S.cty = b.dataset.cty; S.sel = new Set(); renderLaneTabs(); renderLeads(); });
   $$("#laneTabs [data-min]").forEach(b => b.onclick = () => { S.minScore = +b.dataset.min; renderLaneTabs(); renderLeads(); });
   $$("#laneTabs [data-seg]").forEach(b => b.onclick = () => { S.seg = b.dataset.seg; renderLaneTabs(); renderLeads(); });
@@ -958,17 +961,56 @@ function ctry(l) {
 function isSH(l) { return l.signal === "Speaker hiring" || l.group === "Speaker hiring"; }
 function onList(l) { return (l.score_reasons || []).some(r => r.label === "On the client's target list"); }
 
+// Per firm: keep the right people at each firm and hide the rest, so time goes on more firms, not 138 people at KPMG.
+// Top firms (US top 100 and the big Canadian firms) keep up to 10 deal people; every other firm keeps up to 3.
+// Tax, audit and junior titles are hidden; deal people (TAS, due diligence, QoE, M&A, valuation) come first.
+// Only in Uploaded and New; other lists show everyone.
+const TOP_FIRMS = ["deloitte","pwc","ernst young","ey","kpmg","rsm","baker tilly","bdo","cbiz","grant thornton","forvis mazars","cla","cliftonlarsonallen","crowe","eisneramper","eisner advisory","plante moran","cohnreznick","citrin cooperman","cherry bekaert","eide bailly","armanino","aprio","wipfli","withum","carr riggs ingram","ascend","pkf o connor davies","uhy","sikich","crete professionals","weaver","kearney","hcvt","novogradac","bpm","whitley penn","lbmc","rubinbrown","doeren mayhew","frank rimerman","rehmann","cohen","platform accounting","katz sapper miller","ksm","bonadio","berrydunn","frazier deeter","schellman","elliott davis","sorren","hill barth king","richey may","warren averett","miller cooper","grassi","springline","kaufman rossin","anchin","blue","rkl","your part time controller","sax","schneider downs","prager metis","sc h","pinion","bennett thrasher","smith howard","mauldin jenkins","singerlewak","dean dorton","clark schaefer hackett","aldrich","lutz","fgmk","archer lewis","anders","pbmares","rea","brown edwards","cain watters","klr","hogantaylor","bmss","sensiba","pya","gursey schneider","brady martz","clark nuber","gbq","hhm","nichols cauley","miller kaplan","aafcpas","prosperity partners","wiss","haynie","redw","baker newman noyes","kemper","yhb",
+  "mnp","richter","doane grant thornton","raymond chabot grant thornton","crowe mackay","crowe soberman","fuller landau","smythe","zeifmans"];
+function firmName(l) {
+  return " " + (l.company || "").toLowerCase().replace(/\(.*?\)/g, " ").replace(/&/g, " ").replace(/[^a-z0-9]+/g, " ")
+    .replace(/\b(llp|llc|pllc|ps|pc|cpas?|inc|ltd|co|company|group|advisors?|advisory|and|the|us|usa|canada|associates|consultants|international|partners)\b/g, " ")
+    .replace(/\s+/g, " ").trim() + " ";
+}
+function isTopFirm(l) { const n = firmName(l); return TOP_FIRMS.some(t => n === " " + t + " " || (t.length >= 6 && n.startsWith(" " + t + " "))); }
+const DEAL_RX = /transaction|\btas\b|diligence|quality of earnings|\bqoe\b|m ?& ?a\b|merger|acquisition|valuation|\bdeals?\b|corporate finance|capital markets|financial advisory|investment banking|restructur|\bexit|buy ?side|sell ?side|private equity/i;
+const NOT_DEAL_RX = /\btax|audit|assurance|attest|accounting|payroll|marketing|human|\bhr\b|talent|recruit|people|technology|cyber|sustainab|esg|wealth|benefit|insurance|state and local|forensic|litigation|internal control|risk|client service|operations|compliance|outsourc|cfo|financial institutions|government|nonprofit/i;
+const JUNIOR_RX = /analyst|\bassociate\b(?!.*(partner|director))|\bstaff\b|intern|coordinator|assistant/i;
+// 2 = deal title, 1 = deal work in their talk or post, 0 = title does not say, -1 = tax, audit, other or junior
+function dealRank(l) {
+  const t = l.title || "";
+  if (JUNIOR_RX.test(t)) return -1;
+  if (DEAL_RX.test(t)) return 2;
+  if (NOT_DEAL_RX.test(t)) return -1;
+  const ctx = (l.evidence || []).map(e => (e.label || "") + " " + (e.title || "")).join(" ") + " " + (l.fit_note || "");
+  return DEAL_RX.test(ctx) ? 1 : 0;
+}
+function firmKey(l) { return (l.domain || l.company || l.key || "").toLowerCase().replace(/^www\./, "").trim(); }
+function topPerFirm(list) {
+  if ((S.pf || "3") === "all" || !isUp()) return list;
+  const tg = (client()?.name || "").toLowerCase() === "tradegauge";
+  const best = {};
+  list.forEach(l => { const k = firmKey(l); (best[k] = best[k] || []).push(l); });
+  const keep = new Set();
+  Object.values(best).forEach(g => {
+    const top = tg && isTopFirm(g[0]);
+    g.filter(l => !tg || dealRank(l) >= 0)
+      .sort((a, b) => (isSH(b) - isSH(a)) || (tg ? dealRank(b) - dealRank(a) : 0) || ((b.score || 0) - (a.score || 0)))
+      .slice(0, top ? 10 : 3).forEach(l => keep.add(l.key));
+  });
+  return list.filter(l => keep.has(l.key));
+}
 function visibleLeads() {
   // the type, score and partner filters only narrow what is shown; Select all and the buttons work on what is shown
   if (S.q) return S.leads;
   const isP = S.lane !== "hiring";
-  return S.leads.filter(l => (!isUp() || !S.grp || S.grp === "all" || (l.group || ((client()?.name || "").toLowerCase() === "tradegauge" ? "CPA firms" : "Other")) === S.grp)
+  return topPerFirm(S.leads.filter(l => (!isUp() || !S.grp || S.grp === "all" || (l.group || ((client()?.name || "").toLowerCase() === "tradegauge" ? "CPA firms" : "Other")) === S.grp)
     && (S.shv !== "sh" || isSH(l))
     && ((S.cty || "usca") === "all" || ((S.cty || "usca") === "usca" ? ctry(l) !== "other" : ctry(l) === S.cty))
     && (!isP || !S.sub || S.sub === "all" || (S.sub === "pod" ? l.shows : S.sub === "post" ? l.posts : l.events))
     && (!S.minScore || (l.score || 0) >= S.minScore)
     && (isP || !S.co || S.co === "all" || (S.co === "list" ? l.source === "companies" : l.source !== "companies"))
-    && (!S.seg || S.seg === "all" || (S.seg === "list" ? onList(l) : S.seg === "other" ? !["partner", "buyer"].includes(l.segment) : l.segment === S.seg)));
+    && (!S.seg || S.seg === "all" || (S.seg === "list" ? onList(l) : S.seg === "other" ? !["partner", "buyer"].includes(l.segment) : l.segment === S.seg))));
 }
 
 function renderLeads() {
