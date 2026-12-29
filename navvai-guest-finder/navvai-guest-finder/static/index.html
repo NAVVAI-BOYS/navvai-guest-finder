@@ -859,7 +859,7 @@ function pollRun() {
 }
 
 // ---------------------------------------------------------------- leads
-const FILTERS = [["new", "New"], ["uploaded", "Uploaded"], ["past", "Past contacts"], ["awaiting", "Awaiting approval"], ["approved", "Approved"], ["ready", "Ready to send"], ["no_email", "No email found"], ["contacted", "Sent"], ["exported", "Exported"], ["skipped", "Skipped"], ["all", "All"]];
+const FILTERS = [["new", "New"], ["runs", "Scheduled runs"], ["uploaded", "Uploaded"], ["past", "Past contacts"], ["awaiting", "Awaiting approval"], ["approved", "Approved"], ["ready", "Ready to send"], ["no_email", "No email found"], ["contacted", "Sent"], ["exported", "Exported"], ["skipped", "Skipped"], ["all", "All"]];
 function leadType(l) {
   if (l.lane === "hiring") return l.source === "companies" ? ["Company in the ICP", "t-hire"] : ["Hiring company", "t-hire"];
   const parts = [l.shows ? "Podcast guest" : "", l.events ? "speaker" : "", l.posts ? "in the media" : ""].filter(Boolean);
@@ -911,7 +911,9 @@ function renderFilters() {
   if (S.lane === "hiring") for (const [k, v] of Object.entries(cc.companies || {})) n[k] = (n[k] || 0) + v;  // same list
   const total = Object.values(n).reduce((a, b) => a + b, 0);
   $("#filters").innerHTML = FILTERS.map(([v, l]) => `<button data-f="${v}" class="${v === S.status ? "on" : ""}">${l}<i>${v === "all" ? total : (n[v] || 0)}</i></button>`).join("");
-  $$("#filters button").forEach(b => b.onclick = () => { S.status = b.dataset.f; S.sel = new Set(); loadLeads(); });
+  // dg's daily amounts (29 Dec 2026): 100 a day from the scheduled runs, 60 a day from uploaded lists
+  $$("#filters button").forEach(b => b.onclick = () => { S.status = b.dataset.f; S.sel = new Set();
+    if ($("#batchN") && ["runs", "uploaded"].includes(S.status)) $("#batchN").value = S.status === "uploaded" ? 60 : 100; loadLeads(); });
 }
 
 async function runSearch() {
@@ -955,7 +957,7 @@ async function loadLeads() {
 }
 
 function band(sc) { return sc >= 9 ? "s9" : sc >= 8 ? "s8" : sc >= 7 ? "s7" : "s0"; }
-const STATUS = {new: "New", uploaded: "Uploaded", past: "Past contacts", awaiting: "Awaiting approval", approved: "Approved", ready: "Ready to send", no_email: "No email found", contacted: "Sent", exported: "Exported", skipped: "Skipped"};
+const STATUS = {new: "New", runs: "Scheduled runs", uploaded: "Uploaded", past: "Past contacts", awaiting: "Awaiting approval", approved: "Approved", ready: "Ready to send", no_email: "No email found", contacted: "Sent", exported: "Exported", skipped: "Skipped"};
 
 // country of a lead: "us", "ca" or "other" (blank counts as US, as almost every run is US first)
 function ctry(l) {
@@ -1085,7 +1087,7 @@ function renderLeads() {
       </div>
       <div class="scorebox ${sc === null ? "" : band(sc)}">
         ${sc === null ? `<span class="mut">Not scored yet</span>` : `<div class="ring" style="--p:${Math.max(0, Math.min(100, sc * 10))}"><div class="score"><b>${sc.toFixed(1)}</b><span>/10</span></div></div><span class="band">${esc(l.band)}</span>`}
-        <div><span class="status ${l.status === "ready" ? "ready" : ""}">${STATUS[l.status] || esc(l.status)}</span></div>
+        <div><span class="status ${l.status === "ready" ? "ready" : ""}">${l.status === "uploaded" && l.source === "import" && (l.imported || {}).slice && !l.recontact ? "Scheduled runs" : (STATUS[l.status] || esc(l.status))}</span></div>
       </div>
       ${why ? `<details><summary>Why ${sc.toFixed(1)}</summary><ul class="why">${why}</ul></details>` : ""}
     </div>`;
@@ -1165,7 +1167,7 @@ $("#rescoreBtn").onclick = async () => {
   } catch (e) { toast(e.message); }
 };
 // in Uploaded, buttons with nothing ticked act on every upload shown
-function isUp() { return S.status === "uploaded" || S.status === "past"; }
+function isUp() { return S.status === "uploaded" || S.status === "past" || S.status === "runs"; }
 // in Uploaded and Past contacts, with nothing ticked, each button works on the next batch only (newest first),
 // so credits are spent 100 at a time rather than on the whole list
 // CPA firms, Valuation firms and Lenders buttons in Uploaded and Past contacts
@@ -1267,7 +1269,7 @@ function pickedKeys(need) {
 }
 $("#delUpBtn").onclick = async () => {
   const every = !S.sel.size;
-  const tabName = S.status === "past" ? "Past contacts" : "Uploaded";
+  const tabName = S.status === "past" ? "Past contacts" : S.status === "runs" ? "Scheduled runs" : "Uploaded";
   if (!confirm(every ? `Delete every lead in ${tabName}? Leads already moved to Ready to send or sent are kept.` : `Delete the ${S.sel.size} ticked leads?`)) return;
   try {
     const r = await api(`/api/clients/${S.cid}/leads/delete-uploaded`, {method: "POST", json: every ? {all: true, tab: S.status} : {keys: [...S.sel]}});

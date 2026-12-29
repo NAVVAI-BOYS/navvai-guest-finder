@@ -2608,7 +2608,14 @@ def recency_key(l):
 def tab_of(l):
     """Which list a lead shows in: uploads from earlier campaigns (recontacts) get their own Past contacts tab,
     apart from the scheduled runs' uploads."""
-    return "past" if l["status"] == "uploaded" and l.get("recontact") else l["status"]
+    if l["status"] == "uploaded":
+        if l.get("recontact"):
+            return "past"
+        # the nightly scheduled runs name their files DATE_CLIENT_SLICE.csv, so their leads carry a slice;
+        # lists uploaded by hand (CSVs, earlier campaigns) do not, and stay in Uploaded (dg, 29 Dec 2026)
+        if l.get("source") == "import" and (l.get("imported") or {}).get("slice"):
+            return "runs"
+    return l["status"]
 
 
 def score_uploaded(cid, keys):
@@ -2910,7 +2917,7 @@ def get_leads(cid):
     lane = request.args.get("lane", "podcast")
     status = request.args.get("status", "new")
     rows = [l for l in load()["leads"].get(cid, {}).values() if l["lane"] == lane and (status == "all" or tab_of(l) == status)]
-    if status in ("uploaded", "past"):
+    if status in ("uploaded", "past", "runs"):
         rows.sort(key=recency_key, reverse=True)  # newest first, so the score filters keep the freshest on top
     else:
         rows.sort(key=lambda x: (x.get("score", 0), x.get("shows", 0) or x.get("open_roles", 0)), reverse=True)
