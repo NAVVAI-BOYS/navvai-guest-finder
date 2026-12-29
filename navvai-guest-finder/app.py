@@ -2503,7 +2503,8 @@ def import_rows(cid, rows, source_name):
             "imported": {"group": _col(raw, "group"), "file": source_name, "date": today, "slice": slice_of(source_name),
                          "job_title": _col(raw, "job_title"), "job_url": _col(raw, "job_url")},
             # why the run picked them: shown on the card, never written into the email
-            "signal": _col(raw, "signal"), "fit_note": _col(raw, "fit_note"),
+            "signal": _col(raw, "signal") or (_col(raw, "group") if _col(raw, "group") in ("Speaker hiring", "Hiring") else ""),
+            "fit_note": _col(raw, "fit_note"),
             # imports wait in Uploaded: scored, emails found and written there, then moved to Ready to send by hand
             "status": "uploaded", "first_seen": now(), "updated": now(), "notes": "",
         }
@@ -2574,6 +2575,22 @@ def score_uploaded(cid, keys):
 # Off by default (28 Dec 2026): the nightly runs already check every row against the ICP, and the app's own score
 # skipped strong Skyrelis leads (Eudia, Spellbook, Ironclad) at 2 out of 10. Set AUTO_SKIP_UNDER in Render to turn it on.
 AUTO_SKIP_UNDER = float(os.environ.get("AUTO_SKIP_UNDER", "0"))
+
+
+def signal_from_group_v1():
+    """Older run files put "Speaker hiring" or "Hiring" in Group instead of Signal. Copy it to Signal so the
+    Speaker hiring filter finds them (29 Dec 2026)."""
+    data = load()
+    n = 0
+    for leads in data["leads"].values():
+        for l in leads.values():
+            g = l.get("group") or (l.get("imported") or {}).get("group") or ""
+            if not l.get("signal") and g in ("Speaker hiring", "Hiring"):
+                l["signal"] = g
+                n += 1
+    if n:
+        save()
+        print(f"SIGNAL copied from Group on {n} leads", flush=True)
 
 
 def restore_auto_skipped_v1():
@@ -4395,6 +4412,7 @@ def healthz():
 
 tradegauge_people_v1()
 restore_auto_skipped_v1()
+signal_from_group_v1()
 
 
 def reconcile_v1():
