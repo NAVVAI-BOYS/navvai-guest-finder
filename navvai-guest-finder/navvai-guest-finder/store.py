@@ -31,6 +31,7 @@ def pick_data_dir():
 DATA_DIR, REQUESTED_DIR = pick_data_dir()
 DATA_FILE = os.path.join(DATA_DIR, "guest_finder.json") if DATA_DIR else None
 _mem = None
+READ_FAILED = {"v": False}
 
 
 def storage_state():
@@ -57,10 +58,38 @@ def load():
                     data = json.load(f)
             except Exception as e:  # noqa: BLE001
                 print(f"STORAGE read failed: {e}", flush=True)
+                READ_FAILED["v"] = True
         _mem = data or _empty()
         for k in _empty():
             _mem.setdefault(k, {})
         return _mem
+
+
+def _piece(v):
+    """One small part of the data as JSON, copied first so a job changing it at the same moment cannot break it."""
+    for attempt in range(20):
+        try:
+            return json.dumps(_snap(v))
+        except RuntimeError:
+            time.sleep(0.02 * (attempt + 1))
+    raise RuntimeError("data kept changing while saving")
+
+
+def _stream(f, o, depth):
+    """Writes the data to the file a piece at a time (one lead at a time), so saving never needs a second full
+    copy of everything in memory. With 9,000+ leads a full copy pushed Render past its memory limit (29 Dec 2026)."""
+    if isinstance(o, dict) and depth < 3:
+        f.write("{")
+        first = True
+        for k, v in list(dict(o).items()):
+            if not first:
+                f.write(",")
+            first = False
+            f.write(json.dumps(str(k)) + ":")
+            _stream(f, v, depth + 1)
+        f.write("}")
+    else:
+        f.write(_piece(o))
 
 
 SAVE_STATE = {"last_ok": "", "fails": 0, "dirty": False, "last_error": "", "alerted": False}
@@ -81,20 +110,12 @@ def _write():
     data = load()
     if not DATA_FILE:
         return True
-    err = None
-    for attempt in range(20):
-        try:
-            text = json.dumps(_snap(data))
-            break
-        except RuntimeError as e:
-            err = e
-            time.sleep(0.05 * (attempt + 1))
-    else:
-        return _failed(f"could not copy the data: {err}")
+    if READ_FAILED["v"]:
+        return _failed("the data file could not be read at start, so saving is blocked to protect it")
     try:
         tmp = DATA_FILE + ".tmp"
         with open(tmp, "w") as f:
-            f.write(text)
+            _stream(f, data, 0)
         os.replace(tmp, DATA_FILE)
     except Exception as e:  # noqa: BLE001
         return _failed(f"could not write {DATA_FILE}: {e}")
