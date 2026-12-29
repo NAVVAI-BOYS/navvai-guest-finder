@@ -880,6 +880,9 @@ function renderLaneTabs() {
         `<button data-co="${v}" class="${(S.co || "all") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : "")
     + (S.lane !== "hiring" ? `<span class="subtype">Show: ${[["all", "All"], ["pod", "Podcast guests"], ["spk", "Event speakers"], ["post", "Writers, posters and media"]].map(([v, t]) =>
         `<button data-sub="${v}" class="${(S.sub || "all") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : "")
+    + (() => { const n = {us: 0, ca: 0, other: 0}; (S.leads || []).forEach(l => n[ctry(l)]++); return n.other || (n.ca && n.us)
+        ? `<span class="subtype">Country: ${[["usca", "US and Canada"], ["us", "US"], ["ca", "Canada"], ["other", `Other ${n.other}`], ["all", "All"]].map(([v, t]) =>
+          `<button data-cty="${v}" class="${(S.cty || "usca") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : ""; })()
     + `<span class="subtype">Score: ${[[0, "Any"], [6, "6+"], [7, "7+"], [8, "8+"]].map(([v, t]) =>
         `<button data-min="${v}" class="${(S.minScore || 0) === v ? "on" : ""}">${t}</button>`).join("")}</span>`
     + (client()?.icp?.segments ? `<span class="subtype">Type: ${[["all", "All"], ["partner", "Partners"], ["list", "On their list"], ["buyer", "Buyers"], ["other", "Other"]].map(([v, t]) =>
@@ -887,6 +890,7 @@ function renderLaneTabs() {
   $$("#laneTabs [data-lt]").forEach(b => b.onclick = () => selectLane(b.dataset.lt));
   $$("#laneTabs [data-sub]").forEach(b => b.onclick = () => { S.sub = b.dataset.sub; renderLaneTabs(); renderLeads(); });
   $$("#laneTabs [data-co]").forEach(b => b.onclick = () => { S.co = b.dataset.co; renderLaneTabs(); renderLeads(); });
+  $$("#laneTabs [data-cty]").forEach(b => b.onclick = () => { S.cty = b.dataset.cty; S.sel = new Set(); renderLaneTabs(); renderLeads(); });
   $$("#laneTabs [data-min]").forEach(b => b.onclick = () => { S.minScore = +b.dataset.min; renderLaneTabs(); renderLeads(); });
   $$("#laneTabs [data-seg]").forEach(b => b.onclick = () => { S.seg = b.dataset.seg; renderLaneTabs(); renderLeads(); });
 }
@@ -938,12 +942,19 @@ async function loadLeads() {
   if (S.q) return runSearch();
   renderFilters();
   const r = await api(`/api/clients/${S.cid}/leads?lane=${S.lane}&status=${S.status}`);
-  S.leads = r.leads; renderLeads();
+  S.leads = r.leads; renderLaneTabs(); renderLeads();
 }
 
 function band(sc) { return sc >= 9 ? "s9" : sc >= 8 ? "s8" : sc >= 7 ? "s7" : "s0"; }
 const STATUS = {new: "New", uploaded: "Uploaded", past: "Past contacts", awaiting: "Awaiting approval", approved: "Approved", ready: "Ready to send", no_email: "No email found", contacted: "Sent", exported: "Exported", skipped: "Skipped"};
 
+// country of a lead: "us", "ca" or "other" (blank counts as US, as almost every run is US first)
+function ctry(l) {
+  const c = (l.country || "").trim().toLowerCase();
+  if (!c || ["us", "usa", "u.s.", "united states", "united states of america"].includes(c)) return "us";
+  if (["ca", "can", "canada"].includes(c)) return "ca";
+  return "other";
+}
 function isSH(l) { return l.signal === "Speaker hiring" || l.group === "Speaker hiring"; }
 function onList(l) { return (l.score_reasons || []).some(r => r.label === "On the client's target list"); }
 
@@ -953,6 +964,7 @@ function visibleLeads() {
   const isP = S.lane !== "hiring";
   return S.leads.filter(l => (!isUp() || !S.grp || S.grp === "all" || (l.group || ((client()?.name || "").toLowerCase() === "tradegauge" ? "CPA firms" : "Other")) === S.grp)
     && (S.shv !== "sh" || isSH(l))
+    && ((S.cty || "usca") === "all" || ((S.cty || "usca") === "usca" ? ctry(l) !== "other" : ctry(l) === S.cty))
     && (!isP || !S.sub || S.sub === "all" || (S.sub === "pod" ? l.shows : S.sub === "post" ? l.posts : l.events))
     && (!S.minScore || (l.score || 0) >= S.minScore)
     && (isP || !S.co || S.co === "all" || (S.co === "list" ? l.source === "companies" : l.source !== "companies"))
