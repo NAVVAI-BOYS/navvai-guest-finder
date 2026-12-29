@@ -210,7 +210,19 @@ def _autosave():
             print(f"STORAGE backup failed: {e}", flush=True)
 
 
-threading.Thread(target=_autosave, daemon=True).start()
+_AUTOSAVE = {"t": None}
+
+
+def ensure_autosave():
+    """Start the autosave thread if it is not running (after a restart, or if it ever died)."""
+    t = _AUTOSAVE["t"]
+    if t is None or not t.is_alive():
+        _AUTOSAVE["t"] = threading.Thread(target=_autosave, daemon=True)
+        _AUTOSAVE["t"].start()
+    return _AUTOSAVE["t"].is_alive()
+
+
+ensure_autosave()
 
 
 def new_id():

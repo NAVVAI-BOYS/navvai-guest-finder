@@ -1,5 +1,6 @@
 """Navvai Guest Finder: one site, many clients. Finds podcast guests and companies hiring, keeps the record, pushes to Instantly."""
 import calendar
+import datetime as dt
 import copy
 import csv
 import hmac
@@ -1459,6 +1460,10 @@ def public_client(c):
         st = tab_of(l)
         counts.setdefault(lane, {}).setdefault(st, 0)
         counts[lane][st] += 1
+        if lane == "podcast" and "Speaker hiring" in (l.get("signal"), l.get("group")):
+            # the Speaker hiring tab: the same people as the podcast list, shown on their own
+            counts.setdefault("speakerhiring", {}).setdefault(st, 0)
+            counts["speakerhiring"][st] += 1
     return {"id": c["id"], "name": c["name"], "icp": c["icp"], "last_run": c.get("last_run", ""), "website": c.get("website", ""),
             "instantly": {"has_key": bool(key) or bool(os.environ.get("INSTANTLY_API_KEY")),
                           "key_hint": ("..." + key[-4:]) if key else ("from Render" if os.environ.get("INSTANTLY_API_KEY") else ""),
@@ -1788,6 +1793,16 @@ def hiring_until_target(cid, icp, log, already_good=0, pool_keys=()):
             yield_per_ad = good_from_ads / ads_total if good_from_ads else 0.0
         log(f"Hiring round {n}: {added} new good fits, {good} of {want} so far, about ${spent:.2f} on job ads")
         if good >= want:
+            break
+        if ads_total >= 150 and good_from_ads and ads_total / good_from_ads > 150:
+            log(f"Hiring: {ads_total} job ads gave only {good_from_ads} good {'fit' if good_from_ads == 1 else 'fits'}, "
+                "so a bigger pull would take a long time for very few more. Stopping here")
+            break
+        if ads_total >= 100 and good_from_ads == 0:
+            # 29 Dec 2026: 219 valuation ads gave no good fits, then the next round pulled 150 more per role for 12+
+            # minutes. Ads that give nothing will not start giving at a bigger scale, so stop before the slow round
+            log(f"Hiring: {ads_total} job ads gave no good fits, so stopping before the bigger, slower pull. "
+                "These roles mostly sit at firms outside the ICP; the nightly runs find these firms another way")
             break
         dry = dry + 1 if added < 2 else 0
         if dry >= 2:
@@ -2151,6 +2166,12 @@ def do_run(cid, which, amount=None, like=None, preset=None):
                 mix = {m: sum(1 for r in new_rows if r.get("role_mix") == m) for m in ("both", "pipeline", "content")}
                 log(f"Of the new companies: {mix['both']} hiring for content and pipeline (listed first), "
                     f"{mix['pipeline']} pipeline only, {mix['content']} content only")
+        if "podcast" in which and c["icp"].get("hiring_roles"):
+            pk = [k for k in new_keys if k in leads and leads[k]["lane"] == "podcast"]
+            if pk:
+                threading.Thread(target=auto_check_hiring, args=(cid, pk), daemon=True).start()
+                log(f"Checking the careers pages of {len(pk)} new {'speaker' if len(pk) == 1 else 'speakers'}' companies for live jobs in the background. "
+                    "Matches move to the Speaker hiring tab")
         log("Done. New: " + ", ".join(f"{new_count[l]} {names[l]}" for l in LANES if l in which))
     except Exception as e:  # noqa: BLE001
         import traceback
@@ -2501,7 +2522,7 @@ def import_rows(cid, rows, source_name):
             "recency": _col(raw, "recency"),
             # where the lead came from; the job ad stays here and never reaches the email writer
             "imported": {"group": _col(raw, "group"), "file": source_name, "date": today, "slice": slice_of(source_name),
-                         "job_title": _col(raw, "job_title"), "job_url": _col(raw, "job_url")},
+                         "job_title": _col(raw, "job_title"), "job_url": _col(raw, "job_url"), "job_posted": _col(raw, "job_posted")},
             # why the run picked them: shown on the card, never written into the email
             "signal": _col(raw, "signal") or (_col(raw, "group") if _col(raw, "group") in ("Speaker hiring", "Hiring") else ""),
             "fit_note": _col(raw, "fit_note"),
@@ -2529,6 +2550,7 @@ def import_rows(cid, rows, source_name):
     save()
     if added:
         threading.Thread(target=score_uploaded, args=(cid, [l["key"] for l in added]), daemon=True).start()
+        threading.Thread(target=auto_check_hiring, args=(cid, [l["key"] for l in added]), daemon=True).start()
     return {"added": len(added), "skipped": skipped,
             "preview": [{"name": l["name"], "title": l["title"], "company": l["company"], "group": l["imported"]["group"]}
                         for l in added[:8]]}
@@ -4055,6 +4077,111 @@ def do_prepare(cid, lane, keys):
         run["running"] = False
 
 
+def _ats_slugs(l):
+    """Names to try on Greenhouse, Lever and Ashby for this lead's company: acme from acme.com, plus the company name
+    squashed (Acme Health -> acmehealth) and hyphenated (acme-health)."""
+    out = []
+    d = norm_domain(l.get("domain") or "")
+    if d:
+        out.append(d.split(".")[0])
+    name = re.sub(r"[^a-z0-9 ]", "", (l.get("company") or "").lower()).strip()
+    for w in (" inc", " llc", " ltd", " corp", " co", " group", " technologies", " technology"):
+        if name.endswith(w):
+            name = name[: -len(w)].strip()
+    if name:
+        out += [name.replace(" ", ""), name.replace(" ", "-")]
+    seen = []
+    for x in out:
+        if x and x not in seen:
+            seen.append(x)
+    return seen[:3]
+
+
+def _check_hiring_core(cid, keys, log):
+    import concurrent.futures as cf
+    c = load()["clients"][cid]
+    roles = (c.get("icp") or {}).get("hiring_roles") or []
+    if not roles:
+        log("No hiring roles set for this client. Add them in ICP and settings, under hiring roles")
+        return
+    leads = load()["leads"].get(cid, {})
+    rows = [leads[k] for k in keys if k in leads and leads[k].get("lane") == "podcast"
+            and "Speaker hiring" not in (leads[k].get("signal"), leads[k].get("group"))]
+    log(f"Checking the careers pages of {len(rows)} {'company' if len(rows) == 1 else 'companies'} for {', '.join(roles[:6])}")
+    cache = {}
+
+    def check(l):
+        for slug in _ats_slugs(l):
+            if slug not in cache:
+                try:
+                    cache[slug] = sources.careers_page_jobs(slug)
+                except Exception:  # noqa: BLE001
+                    cache[slug] = []
+            jobs = [j for j in cache[slug] if lanes.role_match(j.get("title", ""), roles) and lanes._within(j.get("date", ""), 45)]
+            if jobs:
+                return jobs[0]
+            if cache[slug]:
+                return None  # found their careers page, nothing that counts
+        return None
+
+    hits = 0
+    with cf.ThreadPoolExecutor(8) as pool:
+        for l, job in zip(rows, pool.map(check, rows)):
+            if not job:
+                continue
+            l["signal"] = "Speaker hiring"
+            imp = l.setdefault("imported", {})
+            imp["job_title"], imp["job_url"], imp["job_posted"] = job.get("title", ""), job.get("url", ""), job.get("date", "")
+            l["updated"] = now()
+            hits += 1
+            log(f"{l.get('name', '')} at {l.get('company', '')}: hiring a {job.get('title', '')}")
+    store.save()
+    log(f"Done. {plural_s(hits, 'speaker')} now Speaker hiring, out of {len(rows)} checked. Companies not on "
+        "Greenhouse, Lever or Ashby cannot be checked this way; the nightly runs check those")
+    return hits
+
+
+def auto_check_hiring(cid, keys):
+    """Runs on its own after every import and every in-app search, so no speaker at a hiring company is missed."""
+    try:
+        if not keys or not ((load()["clients"].get(cid) or {}).get("icp") or {}).get("hiring_roles"):
+            return
+        _check_hiring_core(cid, keys, lambda m: print("HIRING CHECK " + m, flush=True))
+    except Exception as e:  # noqa: BLE001
+        print(f"HIRING CHECK failed: {e}", flush=True)
+
+
+def do_check_hiring(cid, keys):
+    """For speakers already in the list, look on their company's own careers page (Greenhouse, Lever or Ashby, free)
+    for a live job in the client's hiring roles posted in the last 45 days. A match makes them Speaker hiring.
+    The job is shown on the card only and never reaches the email."""
+    import concurrent.futures as cf
+    RUNS[side(cid)] = {"running": True, "log": [], "started": now()}
+    lines = RUNS[side(cid)]["log"]
+
+    def log(m):
+        lines.append(f"{time.strftime('%H:%M:%S')} {m}")
+
+    try:
+        _check_hiring_core(cid, keys, log)
+    except Exception as e:  # noqa: BLE001
+        log(f"Stopped: {e}")
+    finally:
+        RUNS[side(cid)]["running"] = False
+
+
+@app.post("/api/clients/<cid>/check-hiring")
+def check_hiring(cid):
+    client_or_404(cid)
+    keys = (request.get_json(silent=True) or {}).get("keys") or []
+    if not keys:
+        return jsonify(error="No speakers to check in this list"), 400
+    if side_busy(cid):
+        return jsonify(error="Already working on this client. Wait for it to finish"), 409
+    threading.Thread(target=do_check_hiring, args=(cid, keys[:300]), daemon=True).start()
+    return jsonify(started=True, count=min(len(keys), 300))
+
+
 @app.post("/api/clients/<cid>/prepare")
 def prepare(cid):
     c = client_or_404(cid)
@@ -4145,7 +4272,9 @@ def weekly_review(token):
                                            or [("running" if RECONCILE_STATE["running"] else "not run yet")
                                                + (" (last try FAILED: " + RECONCILE_STATE["error"].strip().splitlines()[-1][:200] + ")"
                                                   if RECONCILE_STATE["error"] else "")]))
-           + (f", {ss['fails']} failed saves in a row ({ss['last_error'][:120]})" if ss["fails"] else ""), "",
+           + (f", {ss['fails']} failed saves in a row ({ss['last_error'][:120]})" if ss["fails"] else "")
+           + "\nSpeaker hiring check of older leads: " + (" / ".join((data.get("hiring_backfill_v1") or {}).get("report") or []) or ("running" if BG.get("backfill") and BG["backfill"].is_alive() else "not done yet"))
+           + "\nJob re-check: " + (lambda j: f"{j['date'][:10]}, {j.get('checked', 0)} checked, {j.get('dropped', 0)} lost the tag" if j else "not done yet")(data.get("job_recheck")), "",
            "found | slice | group | signal | score | status | title | company | domain | domain check | engagement | fit note"]
     for l in rows:
         dc = l.get("domain_check") or {}
@@ -4528,7 +4657,130 @@ def reconcile_route(token):
     return Response("\n".join(lines), mimetype="text/plain")
 
 
-threading.Thread(target=lambda: (time.sleep(20), run_reconcile()), daemon=True).start()
+# ------------------------------------------------------------------ background jobs, kept alive
+
+def recheck_jobs(cid=None, log=print):
+    """Weekly: a Speaker hiring lead keeps the tag only while its job still counts. The tag comes off when the job
+    was posted more than 45 days ago, or its link now says the job is gone (404 or 410). Anything unclear (a blocked
+    job board, no date) keeps the tag."""
+    import concurrent.futures as cf
+    data = load()
+    today = dt.date.today()
+    rows = []
+    for c_id, leads in data["leads"].items():
+        if cid and c_id != cid:
+            continue
+        for l in leads.values():
+            if "Speaker hiring" in (l.get("signal"), l.get("group")) and l.get("status") != "contacted":
+                rows.append(l)
+
+    def gone(l):
+        imp = l.get("imported") or {}
+        d = _sortable_date(imp.get("job_posted"))
+        if d:
+            try:
+                if (today - dt.date.fromisoformat(d)).days > 45:
+                    return f"job posted {d}, over 45 days ago"
+            except ValueError:
+                pass
+        url = imp.get("job_url") or ""
+        if url.startswith("http") and "linkedin.com" not in url:
+            try:
+                sources.fetch(url, timeout=15, max_bytes=2000)
+            except sources.SourceError as e:
+                if re.search(r"HTTP Error (404|410)", str(e)):
+                    return "the job link now says it is gone"
+        return ""
+
+    dropped = 0
+    with cf.ThreadPoolExecutor(8) as pool:
+        for l, why in zip(rows, pool.map(gone, rows)):
+            if not why:
+                continue
+            l["signal"] = ""
+            if l.get("group") == "Speaker hiring":
+                l["group"] = (l.get("imported") or {}).get("slice") or ""
+            l["job_closed"] = {"date": now(), "why": why}
+            dropped += 1
+    if dropped:
+        save()
+    log(f"Job re-check: {len(rows)} Speaker hiring leads checked, {dropped} lost the tag")
+    return len(rows), dropped
+
+
+def jobs_loop():
+    while True:
+        try:
+            last = (load().get("job_recheck") or {}).get("date", "")
+            if not last or (dt.datetime.utcnow() - dt.datetime.fromisoformat(last[:19])).days >= 7:
+                checked, dropped = recheck_jobs()
+                load()["job_recheck"] = {"date": now(), "checked": checked, "dropped": dropped}
+                save()
+        except Exception as e:  # noqa: BLE001
+            print(f"JOB RECHECK failed: {e}", flush=True)
+        time.sleep(6 * 3600)
+
+
+def hiring_backfill_v1():
+    """Once: run the careers page check over every speaker already in the app (they came in before the check
+    existed), client by client, so no Speaker hiring lead already in Uploaded is missed (29 Dec 2026)."""
+    data = load()
+    if data.get("hiring_backfill_v1"):
+        return
+    report = []
+    for cid, c in list(data["clients"].items()):
+        if not (c.get("icp") or {}).get("hiring_roles"):
+            continue
+        keys = [k for k, l in data["leads"].get(cid, {}).items() if l.get("lane") == "podcast"
+                and l.get("status") not in ("contacted", "skipped")
+                and "Speaker hiring" not in (l.get("signal"), l.get("group"))]
+        hits = 0
+        for i in range(0, len(keys), 300):
+            hits += _check_hiring_core(cid, keys[i:i + 300], lambda m: print("HIRING BACKFILL " + m, flush=True)) or 0
+        report.append(f"{c['name']}: {hits} of {len(keys)}")
+    data["hiring_backfill_v1"] = {"date": now(), "report": report}
+    save()
+    print("HIRING BACKFILL done " + " / ".join(report), flush=True)
+
+
+BG = {}
+BG_CHECKED = [0.0]
+
+
+def ensure_background():
+    """Keep the background jobs running: autosave and daily backup, the weekly job re-check and the one time clean
+    up. Called at start and at most once a minute on visits, so a restart can never leave them off (on 29 Dec 2026
+    the clean up did not start by itself after a restart)."""
+    BG_CHECKED[0] = time.time()
+    store.ensure_autosave()
+    for name, target in (("jobs", jobs_loop), ("backfill", hiring_backfill_v1)):
+        t = BG.get(name)
+        if name == "backfill" and (t is not None or load().get("hiring_backfill_v1")):
+            continue  # runs once per start at most, and never again once done
+        if t is None or not t.is_alive():
+            BG[name] = threading.Thread(target=target, daemon=True)
+            BG[name].start()
+    if not load().get("reconcile_v1") and not RECONCILE_STATE["running"] and not RECONCILE_STATE["started"]:
+        threading.Thread(target=run_reconcile, daemon=True).start()
+
+
+@app.before_request
+def keep_background_alive():
+    if time.time() - BG_CHECKED[0] > 60:
+        try:
+            ensure_background()
+        except Exception as e:  # noqa: BLE001
+            print(f"BACKGROUND check failed: {e}", flush=True)
+
+
+@app.post("/api/clients/<cid>/recheck-jobs")
+def recheck_jobs_route(cid):
+    client_or_404(cid)
+    checked, dropped = recheck_jobs(cid)
+    return jsonify(checked=checked, dropped=dropped)
+
+
+threading.Thread(target=lambda: (time.sleep(20), ensure_background()), daemon=True).start()
 
 
 TG_CAMPAIGN = "38cd45d7-3862-468a-a5cc-c66c777aea12"  # dg's TradeGauge Instantly campaign, set 22 Dec 2026

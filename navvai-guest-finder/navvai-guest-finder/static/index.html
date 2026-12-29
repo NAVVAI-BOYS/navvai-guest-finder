@@ -420,6 +420,8 @@ body:not(.running) .log::after{display:none}
         <span class="seg" id="grpBar"></span>
         <label class="mut" style="font-size:13px">Batch <input type="number" id="batchN" value="100" min="1" max="2000" style="width:70px"></label>
         <button class="btn ghost small" id="pickBatchBtn" title="Tick the next batch, newest first, skipping anyone who already has an email written">Select next batch</button>
+        <button class="btn small ghost" id="jobChkBtn" title="Take the Speaker hiring tag off anyone whose job is now over 45 days old or gone. Runs by itself every week">Re-check jobs</button>
+        <button class="btn small ghost" id="hireChkBtn" title="Look on each shown speaker's company careers page for a live job in the client's hiring roles. Free. Matches become Speaker hiring">Check who's hiring</button>
         <button class="btn dark small" id="prepBtn" title="Find the emails and write the invites for the next batch (or the ticked leads) in one go. Nothing is sent">Prepare next batch</button>
       </span>
       <button class="btn ghost small" id="reimportBtn" title="Load every lead file the nightly runs have sent for this client again. Anyone already here is skipped, so only missing leads come back">Reload run files</button>
@@ -801,6 +803,8 @@ $$(".lane").forEach(card => card.addEventListener("click", e => {
 }));
 function selectLane(lane) {
   // companies found in bulk sit in the same list as hiring companies, filtered to where they came from
+  // Speaker hiring is a view of the podcast list: same leads and buttons, only people with a live job and an appearance
+  S.shv = lane === "speakerhiring" ? "sh" : ""; if (lane === "speakerhiring") lane = "podcast";
   S.lane = lane === "companies" ? "hiring" : lane; S.sel = new Set();
   if (lane === "companies") S.co = "list"; else if (lane === "hiring") S.co = "all";
   $$(".lane").forEach(x => x.classList.toggle("on", x.dataset.lane === lane));
@@ -869,11 +873,12 @@ function renderLaneTabs() {
   const c = client() || {counts: {}};
   const tot = lane => Object.values(c.counts[lane] || {}).reduce((a, b) => a + b, 0)
     + (lane === "hiring" ? Object.values(c.counts.companies || {}).reduce((a, b) => a + b, 0) : 0);
-  $("#laneTabs").innerHTML = `<button data-lt="podcast" class="${S.lane !== "hiring" ? "on" : ""}">Podcast guests and speakers <i>${tot("podcast")}</i></button>`
+  $("#laneTabs").innerHTML = `<button data-lt="podcast" class="${S.lane !== "hiring" && S.shv !== "sh" ? "on" : ""}">Podcast guests and speakers <i>${tot("podcast")}</i></button>`
+    + `<button data-lt="speakerhiring" class="${S.shv === "sh" ? "on" : ""}" title="Leaders who speak in public at a company hiring for the work the client helps with">Speaker hiring <i>${tot("speakerhiring")}</i></button>`
     + `<button data-lt="hiring" class="${S.lane === "hiring" ? "on" : ""}">Companies <i>${tot("hiring")}</i></button>`
     + (S.lane === "hiring" ? `<span class="subtype">Show: ${[["all", "All"], ["hire", "Hiring"], ["list", "In the ICP"]].map(([v, t]) =>
         `<button data-co="${v}" class="${(S.co || "all") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : "")
-    + (S.lane !== "hiring" ? `<span class="subtype">Show: ${[["all", "All"], ["sh", "Speaker hiring"], ["pod", "Podcast guests"], ["spk", "Event speakers"], ["post", "Writers, posters and media"]].map(([v, t]) =>
+    + (S.lane !== "hiring" ? `<span class="subtype">Show: ${[["all", "All"], ["pod", "Podcast guests"], ["spk", "Event speakers"], ["post", "Writers, posters and media"]].map(([v, t]) =>
         `<button data-sub="${v}" class="${(S.sub || "all") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : "")
     + `<span class="subtype">Score: ${[[0, "Any"], [6, "6+"], [7, "7+"], [8, "8+"]].map(([v, t]) =>
         `<button data-min="${v}" class="${(S.minScore || 0) === v ? "on" : ""}">${t}</button>`).join("")}</span>`
@@ -889,7 +894,7 @@ function renderLaneTabs() {
 function renderFilters() {
   renderLaneTabs();
   const cc = client()?.counts || {};
-  const n = {...(cc[S.lane] || {})};
+  const n = {...(cc[S.shv === "sh" ? "speakerhiring" : S.lane] || {})};
   if (S.lane === "hiring") for (const [k, v] of Object.entries(cc.companies || {})) n[k] = (n[k] || 0) + v;  // same list
   const total = Object.values(n).reduce((a, b) => a + b, 0);
   $("#filters").innerHTML = FILTERS.map(([v, l]) => `<button data-f="${v}" class="${v === S.status ? "on" : ""}">${l}<i>${v === "all" ? total : (n[v] || 0)}</i></button>`).join("");
@@ -947,7 +952,8 @@ function visibleLeads() {
   if (S.q) return S.leads;
   const isP = S.lane !== "hiring";
   return S.leads.filter(l => (!isUp() || !S.grp || S.grp === "all" || (l.group || ((client()?.name || "").toLowerCase() === "tradegauge" ? "CPA firms" : "Other")) === S.grp)
-    && (!isP || !S.sub || S.sub === "all" || (S.sub === "sh" ? isSH(l) : S.sub === "pod" ? l.shows : S.sub === "post" ? l.posts : l.events))
+    && (S.shv !== "sh" || isSH(l))
+    && (!isP || !S.sub || S.sub === "all" || (S.sub === "pod" ? l.shows : S.sub === "post" ? l.posts : l.events))
     && (!S.minScore || (l.score || 0) >= S.minScore)
     && (isP || !S.co || S.co === "all" || (S.co === "list" ? l.source === "companies" : l.source !== "companies"))
     && (!S.seg || S.seg === "all" || (S.seg === "list" ? onList(l) : S.seg === "other" ? !["partner", "buyer"].includes(l.segment) : l.segment === S.seg)));
@@ -1005,6 +1011,8 @@ function renderLeads() {
         <div class="facts">${facts}</div>
         <div class="because">${because}</div>
         ${l.fit_note ? `<div class="because"><b>Fit:</b> ${esc(l.fit_note)}</div>` : ""}
+        ${l.job_closed && !isSH(l) ? `<div class="because mut">No longer Speaker hiring: ${esc(l.job_closed.why)}</div>` : ""}
+        ${(l.imported || {}).job_title && isSH(l) ? `<div class="because" title="Never mentioned in the email"><b>Hiring:</b> ${esc(l.imported.job_title)}${l.imported.job_posted ? `, posted ${esc(l.imported.job_posted)}` : ""}${l.imported.job_url ? ` <a href="${esc(l.imported.job_url)}" target="_blank" rel="noopener">see the job</a>` : ""}</div>` : ""}
         ${l.skip_reason && l.status === "skipped" ? `<div class="because mut">${esc(l.skip_reason)}</div>` : ""}
         ${l.domain_check && !["ok", "none"].includes(l.domain_check.code) && l.domain_check.note ? `<div class="because mut">Website: ${esc(l.domain_check.note)}</div>` : ""}
         ${l.client_notes ? `<div class="because"><b>Client note:</b> ${esc(l.client_notes)}</div>` : ""}
@@ -1123,6 +1131,24 @@ function dcFlag(l) {
   if (c === "no_load") return `<span class="ltype t-rep" title="${esc(l.domain_check.note)}">Site did not load</span>`;
   return "";
 }
+$("#jobChkBtn").onclick = async () => {
+  try {
+    toast("Checking the jobs, this can take a minute");
+    const r = await api(`/api/clients/${S.cid}/recheck-jobs`, {method: "POST", json: {}});
+    toast(`${plural(r.checked, "Speaker hiring lead")} checked: ${r.dropped} lost the tag because the job is old or gone`);
+    await loadState(true); loadLeads();
+  } catch (e) { toast(e.message); }
+};
+$("#hireChkBtn").onclick = async () => {
+  if (S.lane !== "podcast") return toast("Open Podcast guests and speakers first");
+  const keys = S.sel.size ? [...S.sel] : visibleLeads().filter(l => !isSH(l)).map(l => l.key).slice(0, 300);
+  if (!keys.length) return toast("Everyone shown is already Speaker hiring");
+  if (!confirm(`Check the careers pages of ${plural(keys.length, "speaker")}'s companies for live jobs? Free, nothing is sent.`)) return;
+  try {
+    await api(`/api/clients/${S.cid}/check-hiring`, {method: "POST", json: {keys}});
+    S.sel = new Set(); startSide("Checking who's hiring");
+  } catch (e) { toast(e.message); }
+};
 $("#prepBtn").onclick = async () => {
   const keys = S.sel.size ? [...S.sel] : topBatch(visibleLeads().filter(l => !(hasEmail(l) && hasDraft(l)) && (l.domain_check || {}).code !== "parked"));
   if (!keys.length) return toast("Everyone shown already has an email found and written");
@@ -1152,7 +1178,8 @@ function batchN() { const n = parseInt($("#batchN").value, 10); return n > 0 ? n
 function hasEmail(l) { return (l.contacts || []).some(p => p.email); }
 function hasDraft(l) { return (l.contacts || []).some(p => p.draft) || !!l.draft; }
 // the list already shows newest first (found date, then talk date), so the next batch is the freshest
-function topBatch(list) { return list.slice(0, batchN()).map(l => l.key); }
+// Speaker hiring leads go first in every batch (they are the best people to reach), then the list's own order
+function topBatch(list) { return [...list.filter(isSH), ...list.filter(l => !isSH(l))].slice(0, batchN()).map(l => l.key); }
 function pickedKeys(need) {
   if (S.sel.size || !isUp()) return [...S.sel];
   const v = visibleLeads();
