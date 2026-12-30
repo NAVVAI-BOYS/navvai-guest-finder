@@ -334,22 +334,21 @@ body:not(.running) .log::after{display:none}
 
 /* lane cards, tidy layout (dg, 30 Dec 2026): equal heights, controls lined up at the same height in every card */
 .lanes{grid-template-columns:repeat(2,minmax(0,1fr))!important;align-items:stretch}
-@media(min-width:1800px){.lanes{grid-template-columns:repeat(4,minmax(0,1fr))!important}}
 @media(max-width:900px){.lanes{grid-template-columns:1fr!important}}
 .lane{display:flex;flex-direction:column;padding:18px 20px}
 .lane h2{font-size:18px;line-height:1.25;min-height:34px}
 .lane p{margin:8px 0 14px;min-height:42px;font-size:14px}
-.runrow{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:12px}
+.runrow{display:grid!important;grid-template-columns:1fr;align-items:start;gap:10px}
 .runrow label{display:flex;flex-direction:column;align-items:flex-start;gap:6px;min-width:0}
 .runrow .rl{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
-.runrow .seg{flex-wrap:nowrap;overflow-x:auto;max-width:100%}
+.runrow .seg{display:inline-flex;flex-wrap:wrap;max-width:100%;overflow:visible}
+.runrow .btn{justify-self:start}
 .runrow .btn{white-space:nowrap}
 .lane .stats{margin-top:14px}
 .lane .stat{padding:9px 12px;min-width:0}
 .lane .stat b{font-size:22px}
 .lane .stat span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
 .lane .srcs{margin-top:auto;padding-top:12px}
-@media(max-width:1499px){.runrow{grid-template-columns:1fr}.runrow .btn{justify-self:start}}
 </style>
 </head>
 <body>
