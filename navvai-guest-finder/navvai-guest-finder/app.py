@@ -1460,7 +1460,8 @@ def public_client(c):
         st = tab_of(l)
         counts.setdefault(lane, {}).setdefault(st, 0)
         counts[lane][st] += 1
-        if lane == "podcast" and "Speaker hiring" in (l.get("signal"), l.get("group")):
+        if lane == "podcast" and ("Speaker hiring" in (l.get("signal"), l.get("group"))
+                                  or ((c.get("icp") or {}).get("partners_only") and l.get("segment") == "partner")):
             # the Speaker hiring tab: the same people as the podcast list, shown on their own
             counts.setdefault("speakerhiring", {}).setdefault(st, 0)
             counts["speakerhiring"][st] += 1
@@ -4998,15 +4999,18 @@ def daily_companies_loop():
                         continue
                     _wait_idle(cid)
                     hire_note = ""
+                    partner_led = bool(((data["clients"].get(cid) or {}).get("icp") or {}).get("partners_only"))
+                    if partner_led:
+                        hire_note = "speaker partners, no hiring step, "
                     if nm.lower() in [h.lower() for h in DAILY_HIRING] and nm.lower() != "tradegauge" \
-                            and os.environ.get("APIFY_TOKEN"):
+                            and os.environ.get("APIFY_TOKEN") and not partner_led:
                         month = ln.strftime("%Y-%m")
                         ap = load().setdefault("daily_apify", {})
                         if ap.get("month") != month:
                             ap.clear(); ap.update({"month": month, "spent": 0.0})
                         days_left = max(1, (calendar.monthrange(ln.year, ln.month)[1] - ln.day) + 1)
                         left = max(0.0, DAILY_APIFY_MONTH_USD - ap.get("spent", 0.0))
-                        n_hire = max(1, len([h for h in DAILY_HIRING if h.lower() != "tradegauge"]))
+                        n_hire = max(1, len([h for h in DAILY_HIRING if h.lower() not in ("tradegauge", "sitepro")]))
                         budget = round(left / days_left / n_hire, 3)
                         if budget >= 0.03:
                             HIRING_CAP_OVERRIDE[cid] = budget

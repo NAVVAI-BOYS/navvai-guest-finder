@@ -331,6 +331,25 @@ body:not(.running) .log::after{display:none}
 #stopBtn{position:absolute;top:6px;right:10px;z-index:3;background:#C0392B;box-shadow:0 2px 10px rgba(192,57,43,.4)}
 @media (prefers-reduced-motion: reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 @media(max-width:820px){.livepill{display:none}header .btn.ghost{margin-left:auto}.ring{width:64px;height:64px}.scorebox{align-items:flex-start}}
+
+/* lane cards, tidy layout (dg, 30 Dec 2026): equal heights, controls lined up at the same height in every card */
+.lanes{grid-template-columns:repeat(2,minmax(0,1fr))!important;align-items:stretch}
+@media(min-width:1800px){.lanes{grid-template-columns:repeat(4,minmax(0,1fr))!important}}
+@media(max-width:900px){.lanes{grid-template-columns:1fr!important}}
+.lane{display:flex;flex-direction:column;padding:18px 20px}
+.lane h2{font-size:18px;line-height:1.25;min-height:34px}
+.lane p{margin:8px 0 14px;min-height:42px;font-size:14px}
+.runrow{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:12px}
+.runrow label{display:flex;flex-direction:column;align-items:flex-start;gap:6px;min-width:0}
+.runrow .rl{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.runrow .seg{flex-wrap:nowrap;overflow-x:auto;max-width:100%}
+.runrow .btn{white-space:nowrap}
+.lane .stats{margin-top:14px}
+.lane .stat{padding:9px 12px;min-width:0}
+.lane .stat b{font-size:22px}
+.lane .stat span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.lane .srcs{margin-top:auto;padding-top:12px}
+@media(max-width:1499px){.runrow{grid-template-columns:1fr}.runrow .btn{justify-self:start}}
 </style>
 </head>
 <body>
@@ -367,9 +386,9 @@ body:not(.running) .log::after{display:none}
     <div class="lanes">
       <div class="lane on" data-lane="podcast">
         <h2><span class="dot"></span><span class="lico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/></svg></span>Podcast guests and speakers</h2>
-        <p>People in the ICP who have been a guest on other shows, speak at events, or write and post about their field. They already put themselves out there.</p>
+        <p>People in the ICP who guest on other shows, speak at events, or post about their field.</p>
         <div class="runrow">
-          <label>Find <select data-amt="podcast" aria-label="How many people"></select> new</label>
+          <label><span class="rl">How many new people</span><select data-amt="podcast" aria-label="How many people"></select></label>
           <button class="btn" data-run="podcast">Find people</button>
         </div>
         <div class="stats" data-stats="podcast"></div>
@@ -379,7 +398,7 @@ body:not(.running) .log::after{display:none}
         <h2><span class="dot"></span><span class="lico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/></svg></span>Hiring companies</h2>
         <p>Companies hiring for a role this client helps with. We invite the CEO and the head of that area.</p>
         <div class="runrow">
-          <label>Find <select data-amt="hiring" aria-label="How many hiring companies"></select> new</label>
+          <label><span class="rl">How many new companies</span><select data-amt="hiring" aria-label="How many hiring companies"></select></label>
           <button class="btn" data-run="hiring">Find hiring companies</button>
         </div>
         <div class="stats" data-stats="hiring"></div>
@@ -387,20 +406,20 @@ body:not(.running) .log::after{display:none}
       </div>
       <div class="lane" data-lane="companies">
         <h2><span class="dot"></span><span class="lico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-6h6v6"/></svg></span>Companies in the ICP</h2>
-        <p>Companies that fit, found in bulk from directories, member and exhibitor lists. We invite the CEO and the sales or partnerships lead. Anyone there who speaks or posts is found by the podcast search and invited too.</p>
+        <p>Companies that fit, from directories and exhibitor lists. We invite the CEO and the sales or partnerships lead.</p>
         <div class="runrow">
-          <label>Find <select data-amt="companies" aria-label="How many companies"></select> new</label>
+          <label><span class="rl">How many new companies</span><select data-amt="companies" aria-label="How many companies"></select></label>
           <button class="btn" data-run="companies">Find companies</button>
         </div>
         <div class="stats" data-stats="companies"></div>
         <div class="srcs" data-srcs="companies"><span class="src on">Google search (cheap)</span><span class="src on">Directories and exhibitor lists</span><span class="src on">AI fit check</span></div>
       </div>
       <div class="lane" data-lane="speakerhiring">
-        <h2><span class="dot"></span><span class="lico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 9a7 7 0 0 0 14 0M12 16v3"/><rect x="5" y="19" width="14" height="3" rx="1"/></svg></span>Speaker hiring</h2>
-        <p>Leaders who speak or guest on shows, at companies in the ICP that are hiring for the work this client helps with. Finds the companies, then the speakers there, then checks their careers pages.</p>
+        <h2><span class="dot"></span><span class="lico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 9a7 7 0 0 0 14 0M12 16v3"/><rect x="5" y="19" width="14" height="3" rx="1"/></svg></span><span id="shTitle">Speaker hiring</span></h2>
+        <p id="shDesc">Speakers and podcast guests at ICP companies hiring for the work this client helps with.</p>
         <div class="runrow">
-          <label>Check <select data-amt="speakerhiring" aria-label="How many companies"></select> companies</label>
-          <button class="btn" data-run="speakerhiring">Find speaker hiring</button>
+          <label><span class="rl">How many companies to check</span><select data-amt="speakerhiring" aria-label="How many companies"></select></label>
+          <button class="btn" data-run="speakerhiring" id="shBtn">Find speaker hiring</button>
         </div>
         <div class="stats" data-stats="speakerhiring"></div>
         <div class="srcs" data-srcs="speakerhiring"><span class="src on">Companies in the ICP</span><span class="src on">Podcast and speaker search</span><span class="src on">Careers pages</span></div>
@@ -759,6 +778,11 @@ function renderTop() {
     $(`[data-srcs="${lane}"]`).innerHTML = list.map(([n2, on]) => `<span class="src ${on ? "on" : ""}" title="${on ? "On" : "Off: add its key in Render"}">${on ? "" : "○ "}${n2}</span>`).join("");
     if (S.amtFor !== c.id) { $(`[data-amt="${lane}"]`).value = String(c.icp[`target_${lane}`] || 100); }
   }
+  const pm = !!c.icp.partners_only;
+  $("#shTitle").textContent = pm ? "Speakers at potential partners" : "Speaker hiring";
+  $("#shDesc").textContent = pm ? "Speakers and podcast guests at companies that could partner with this client."
+    : "Speakers and podcast guests at ICP companies hiring for the work this client helps with.";
+  $("#shBtn").textContent = pm ? "Find speaker partners" : "Find speaker hiring";
   if (S.amtFor !== c.id) { $(`[data-amt="companies"]`).value = "100"; $(`[data-amt="speakerhiring"]`).value = "50"; }
   S.amtFor = c.id;
   syncSegs();
@@ -896,7 +920,7 @@ function renderLaneTabs() {
   const tot = lane => Object.values(c.counts[lane] || {}).reduce((a, b) => a + b, 0)
     + (lane === "hiring" ? Object.values(c.counts.companies || {}).reduce((a, b) => a + b, 0) : 0);
   $("#laneTabs").innerHTML = `<button data-lt="podcast" class="${S.lane !== "hiring" && S.shv !== "sh" ? "on" : ""}">Podcast guests and speakers <i>${tot("podcast")}</i></button>`
-    + `<button data-lt="speakerhiring" class="${S.shv === "sh" ? "on" : ""}" title="Leaders who speak in public at a company hiring for the work the client helps with">Speaker hiring <i>${tot("speakerhiring")}</i></button>`
+    + `<button data-lt="speakerhiring" class="${S.shv === "sh" ? "on" : ""}" title="Leaders who speak in public at a company hiring for the work the client helps with">${(c.icp || {}).partners_only ? "Speaker partners" : "Speaker hiring"} <i>${tot("speakerhiring")}</i></button>`
     + `<button data-lt="hiring" class="${S.lane === "hiring" ? "on" : ""}">Companies <i>${tot("hiring")}</i></button>`
     + (S.lane === "hiring" ? `<span class="subtype">Show: ${[["all", "All"], ["hire", "Hiring"], ["list", "In the ICP"]].map(([v, t]) =>
         `<button data-co="${v}" class="${(S.co || "all") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : "")
@@ -990,7 +1014,9 @@ function ctry(l) {
 }
 // Scheduled runs name their files DATE_CLIENT_SLICE.csv, so their leads carry a slice; lists uploaded by hand do not
 function fromOf(l) { return l.source === "import" && !(l.imported || {}).slice ? "past" : "runs"; }
-function isSH(l) { return l.signal === "Speaker hiring" || l.group === "Speaker hiring"; }
+// SitePro (partners only): this lane is speakers at potential partner companies, hiring or not (dg, 30 Dec 2026)
+function partnerMode() { const c = client(); return !!(c && c.icp && c.icp.partners_only); }
+function isSH(l) { return l.signal === "Speaker hiring" || l.group === "Speaker hiring" || (partnerMode() && l.lane === "podcast" && l.segment === "partner"); }
 function onList(l) { return (l.score_reasons || []).some(r => r.label === "On the client's target list"); }
 
 // Per firm: keep the right people at each firm and hide the rest, so time goes on more firms, not 138 people at KPMG.
