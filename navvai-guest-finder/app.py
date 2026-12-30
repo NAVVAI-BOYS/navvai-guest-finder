@@ -1953,6 +1953,7 @@ def do_run(cid, which, amount=None, like=None, preset=None):
     run_id = new_id()
     RUNS[cid] = {"running": True, "log": [], "started": now(), "run_id": run_id}
     log_lines = RUNS[cid]["log"]
+    chain_speakers = "companies" in which and "podcast" not in which  # dg, 30 Dec 2026: see the end of this run
 
     last_keep = [0.0]
 
@@ -2184,6 +2185,14 @@ def do_run(cid, which, amount=None, like=None, preset=None):
         except Exception as e:  # noqa: BLE001
             print(f"summary error: {e}", flush=True)
         RUNS[cid]["running"] = False
+        # Speaker hiring in one press (dg, 30 Dec 2026): a companies run goes straight on to a podcast and speaker run.
+        # That run searches every show for people at the companies just found (newest first), then checks each
+        # speaker's careers page, so the speakers at hiring companies land in the Speaker hiring tab.
+        if chain_speakers and new_count.get("hiring") and not RUNS.get(cid, {}).get("stop") \
+                and os.environ.get("CHAIN_SPEAKERS", "1") != "0":
+            log_lines.append(f"{time.strftime('%H:%M:%S')} Next: looking for podcast guests and speakers at these "
+                             f"{new_count['hiring']} companies and checking who is hiring. This starts now as its own run")
+            threading.Thread(target=do_run, args=(cid, ["podcast"], amount, None, preset), daemon=True).start()
 
 
 POOL_DAYS = 30
@@ -4334,6 +4343,9 @@ def weekly_review(token):
            + ("\nPast contacts: " + data["tg_past_contacts_v1_report"] if data.get("tg_past_contacts_v1_report") else "")
            + ("\nRun slices: " + data["tg_run_slices_v1_report"] if data.get("tg_run_slices_v1_report") else "")
            + ("\nToo big: " + data["ph_too_big_v1_report"] if data.get("ph_too_big_v1_report") else "")
+           + "\nDaily companies run (" + f"{DAILY_COMPANIES_N} each from {DAILY_COMPANIES_HOUR}:00 London): "
+           + (((data.get("daily_companies") or {}).get("last") or "not run yet") + ", "
+              + (" / ".join((data.get("daily_companies") or {}).get("report") or []) or "running"))
            + "\n" + _lists_summary(data["leads"].get(cid, {}))
            + "\nSpeaker hiring check of older leads: " + (" / ".join((data.get("hiring_backfill_v1") or {}).get("report") or []) or ("running" if BG.get("backfill") and BG["backfill"].is_alive() else "not done yet"))
            + "\nJob re-check: " + (lambda j: f"{j['date'][:10]}, {j.get('checked', 0)} checked, {j.get('dropped', 0)} lost the tag" if j else "not done yet")(data.get("job_recheck")), "",
@@ -4923,13 +4935,76 @@ BG = {}
 BG_CHECKED = [0.0]
 
 
+# dg, 30 Dec 2026: the companies lane, with its follow on speaker and hiring check, runs by itself once a day for
+# 50 companies each for these clients, one client after another. DAILY_COMPANIES_HOUR is London time.
+DAILY_COMPANIES = [x.strip() for x in os.environ.get("DAILY_COMPANIES", "Navvai,Protected Harbor,Skyrelis,SitePro").split(",") if x.strip()]
+DAILY_COMPANIES_N = int(os.environ.get("DAILY_COMPANIES_N", "50"))
+DAILY_COMPANIES_HOUR = int(os.environ.get("DAILY_COMPANIES_HOUR", "12"))
+
+
+def _london_now():
+    try:
+        from zoneinfo import ZoneInfo
+        return dt.datetime.now(ZoneInfo("Europe/London"))
+    except Exception:  # noqa: BLE001
+        return dt.datetime.utcnow()
+
+
+def _wait_idle(cid, settle=45, most=4 * 3600):
+    """Wait until this client has no run going, including the speaker run a companies run starts after itself."""
+    start = time.time()
+    quiet = 0
+    while time.time() - start < most:
+        if RUNS.get(cid, {}).get("running") or RUNS.get(side(cid), {}).get("running"):
+            quiet = 0
+        else:
+            quiet += 15
+            if quiet >= settle:
+                return
+        time.sleep(15)
+
+
+def daily_companies_loop():
+    while True:
+        try:
+            ln = _london_now()
+            today = ln.strftime("%Y-%m-%d")
+            data = load()
+            st = data.setdefault("daily_companies", {})
+            if ln.hour >= DAILY_COMPANIES_HOUR and st.get("last") != today and DAILY_COMPANIES:
+                st["last"] = today
+                st["report"] = []
+                save()
+                names = {c["name"].strip().lower(): cid for cid, c in data["clients"].items()}
+                for nm in DAILY_COMPANIES:
+                    cid = names.get(nm.lower())
+                    if not cid:
+                        st["report"].append(f"{nm}: no such client")
+                        continue
+                    _wait_idle(cid)
+                    print(f"DAILY COMPANIES {nm}: starting {DAILY_COMPANIES_N}", flush=True)
+                    do_run(cid, ["companies"], {"companies": DAILY_COMPANIES_N})
+                    time.sleep(20)
+                    _wait_idle(cid)
+                    runs = load()["runs"].get(cid, [])
+                    last = [r for r in runs[:3]]
+                    newc = sum((r.get("new") or {}).get("hiring", 0) for r in last if "hiring" in (r.get("lanes") or []))
+                    newp = sum((r.get("new") or {}).get("podcast", 0) for r in last[:1] if "podcast" in (r.get("lanes") or []))
+                    st = load().setdefault("daily_companies", {})
+                    st.setdefault("report", []).append(f"{nm}: {newc} companies, {newp} speakers")
+                    save()
+        except Exception as e:  # noqa: BLE001
+            print(f"DAILY COMPANIES error: {e}", flush=True)
+        time.sleep(600)
+
+
 def ensure_background():
     """Keep the background jobs running: autosave and daily backup, the weekly job re-check and the one time clean
     up. Called at start and at most once a minute on visits, so a restart can never leave them off (on 29 Dec 2026
     the clean up did not start by itself after a restart)."""
     BG_CHECKED[0] = time.time()
     store.ensure_autosave()
-    for name, target in (("jobs", jobs_loop), ("backfill", hiring_backfill_v1)):
+    for name, target in (("jobs", jobs_loop), ("backfill", hiring_backfill_v1), ("daily", daily_companies_loop)):
         t = BG.get(name)
         if name == "backfill" and (t is not None or load().get("hiring_backfill_v1")):
             continue  # runs once per start at most, and never again once done
