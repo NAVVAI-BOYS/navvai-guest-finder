@@ -4333,6 +4333,7 @@ def weekly_review(token):
            + (f", {ss['fails']} failed saves in a row ({ss['last_error'][:120]})" if ss["fails"] else "")
            + ("\nPast contacts: " + data["tg_past_contacts_v1_report"] if data.get("tg_past_contacts_v1_report") else "")
            + ("\nRun slices: " + data["tg_run_slices_v1_report"] if data.get("tg_run_slices_v1_report") else "")
+           + ("\nToo big: " + data["ph_too_big_v1_report"] if data.get("ph_too_big_v1_report") else "")
            + "\n" + _lists_summary(data["leads"].get(cid, {}))
            + "\nSpeaker hiring check of older leads: " + (" / ".join((data.get("hiring_backfill_v1") or {}).get("report") or []) or ("running" if BG.get("backfill") and BG["backfill"].is_alive() else "not done yet"))
            + "\nJob re-check: " + (lambda j: f"{j['date'][:10]}, {j.get('checked', 0)} checked, {j.get('dropped', 0)} lost the tag" if j else "not done yet")(data.get("job_recheck")), "",
@@ -4666,6 +4667,44 @@ def tg_run_slices_v1():
     print("RUN SLICES", data["tg_run_slices_v1_report"], flush=True)
 
 
+# dg, 30 Dec 2026: Protected Harbor only fits organisations that would hand their infrastructure to a partner of about
+# 70 people. These large health systems, academic centres and big children's hospitals came in before that rule.
+PH_TOO_BIG = {"archbold", "centracare", "community health network", "cone health", "children's hospital of philadelphia",
+              "city of hope", "erlanger", "lee health", "riverside health", "houston methodist", "lcmc health", "mainehealth",
+              "ochsner health", "rwjbarnabas health", "penn medicine", "montefiore einstein", "phoenix children's",
+              "northeast georgia health system", "keck medicine of usc", "fred hutch cancer center", "sharp healthcare",
+              "albany med health system", "summa health", "peacehealth", "dana farber cancer institute", "inova health",
+              "uw medicine", "rady children's health", "scripps health", "endeavor health", "premier health", "covenant health",
+              "quorum health", "multicare health system", "st. luke's health system", "fmol health", "main line health",
+              "memorial health", "hackensack meridian health", "baptist health", "intermountain health", "st. joseph's health",
+              "temple health", "medstar health", "st. luke's university health network", "newyork presbyterian",
+              "rochester regional health", "sentara health", "corewell health", "baycare", "uw health", "university hospitals",
+              "university of vermont health", "valleywise health", "bronson health", "monument health",
+              "the university of tennessee medical center", "baptist health care", "carle health", "children's hospital colorado",
+              "franciscan health", "children's national hospital", "care new england health system", "tampa general hospital",
+              "roswell park comprehensive cancer center", "uc san diego health", "children's mercy", "christianacare",
+              "ann and robert h. lurie children's hospital of chicago", "adventist healthcare", "luminis health"}
+
+
+def ph_too_big_v1():
+    data = load()
+    if data.get("ph_too_big_v1") == 1:
+        return
+    n = 0
+    for cid, c in data["clients"].items():
+        if c["name"].strip().lower() != "protected harbor":
+            continue
+        for l in data["leads"].get(cid, {}).values():
+            if l.get("status") in ("uploaded", "new") and (l.get("company") or "").strip().lower() in PH_TOO_BIG:
+                l["status"], l["updated"] = "skipped", now()
+                l["skip_reason"] = "Too big for Protected Harbor: large health system with its own IT (dg, 30 Dec 2026)"
+                n += 1
+    data["ph_too_big_v1"] = 1
+    data["ph_too_big_v1_report"] = f"Protected Harbor: {n} leads at large health systems moved to Skipped"
+    save()
+    print("PH TOO BIG", data["ph_too_big_v1_report"], flush=True)
+
+
 # ------------------------------------------------------------------ pages
 
 @app.get("/healthz")
@@ -4678,6 +4717,7 @@ restore_auto_skipped_v1()
 signal_from_group_v1()
 tg_past_contacts_v1()
 tg_run_slices_v1()
+ph_too_big_v1()
 
 
 def reconcile_v1():
