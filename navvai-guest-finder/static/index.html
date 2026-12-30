@@ -356,6 +356,7 @@ body:not(.running) .log::after{display:none}
   <button class="sidetoggle" id="sideToggle" type="button" aria-label="Show or hide the clients list" aria-expanded="true"><span></span><span></span><span></span></button>
   <div class="brand">Navvai <span>Guest Finder</span></div>
   <div class="livepill" id="livePill"><i></i><b>Live</b></div>
+  <a class="btn ghost small" id="demoBtn" href="/demo" target="_blank" rel="noopener" title="Opens a safe demo with made up leads, for showing clients. No real names or data">Open demo</a>
   <button class="btn ghost small" id="logoutBtn">Log out</button>
 </header>
 
@@ -661,6 +662,7 @@ body:not(.running) .log::after{display:none}
 <style>.rt{border-collapse:collapse;width:100%;font-size:13px}.rt th,.rt td{border-bottom:1px solid var(--line);padding:5px 8px;text-align:right}.rt th:first-child,.rt td:first-child{text-align:left}</style>
 <div class="toast" id="toast"></div>
 
+<script src="/static/demo.js"></script>
 <script>
 {
 const AMOUNTS = [20, 50, 100, 250, 500, 1000];
@@ -698,6 +700,7 @@ function localGet(k) { try { return localStorage.getItem(k); } catch (e) { retur
 function localSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
 
 async function api(path, opts = {}) {
+  if (window.GF_DEMO) return demoApi(path, opts);  // demo page: answered from made up data, never the server
   const o = {...opts, headers: {...(opts.headers || {})}};
   if (o.json !== undefined) { o.body = JSON.stringify(o.json); o.headers["Content-Type"] = "application/json"; delete o.json; }
   const r = await fetch(path, o);
@@ -1359,6 +1362,7 @@ $("#sendBtn").onclick = async () => {
 $("#exportBtn").onclick = async () => {
   const keys = [...S.sel];
   if (!keys.length && S.status !== "new") return toast("Select leads to export");
+  if (window.GF_DEMO) return toast("Demo: exports are switched off so no data leaves the demo");
   const r = await fetch(`/api/clients/${S.cid}/export`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({lane: S.lane, keys})});
   if (!r.ok) return toast("Export failed");
   const name = (r.headers.get("Content-Disposition") || "").match(/filename="(.+)"/)?.[1] || "leads.csv";
@@ -1369,6 +1373,7 @@ $("#exportBtn").onclick = async () => {
 async function sendForApproval(btn, lane, keys) {
   btn.disabled = true;
   try {
+    if (window.GF_DEMO) return toast("Demo: exports are switched off so no data leaves the demo");
     const r = await fetch(`/api/clients/${S.cid}/approval/export`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({lane, keys})});
     if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || "Could not make the approval sheet"); }
     const name = (r.headers.get("Content-Disposition") || "").match(/filename="(.+)"/)?.[1] || "for_approval.xlsx";
@@ -1591,6 +1596,7 @@ function refresh() {
 
 async function boot() {
   let res, me;
+  if (window.GF_DEMO) { await loadState(); refresh(); return; }
   try { res = await fetch("/api/me"); me = await res.json(); }
   catch (e) {
     const msg = "This page needs the Guest Finder server behind it, so no clients can load here. Open the preview file to try it, or open the site on Render once it is deployed.";

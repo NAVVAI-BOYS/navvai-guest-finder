@@ -5186,5 +5186,12 @@ def index():
     return send_from_directory(app.static_folder, "index.html")
 
 
+@app.get("/demo")
+def demo_page():
+    """A safe page to show clients (dg, 30 Dec 2026): the same app with made up leads. demo.js answers every call
+    in the browser, and the real /api still needs the login, so no client or lead data can reach this page."""
+    return send_from_directory(app.static_folder, "index.html")
+
+
 if __name__ == "__main__":
     app.run(port=int(os.environ.get("PORT", 5000)), debug=False)
