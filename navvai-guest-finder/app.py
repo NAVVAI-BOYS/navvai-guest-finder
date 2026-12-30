@@ -865,6 +865,77 @@ SKYRELIS_ICP_V2 = {
 }
 
 
+
+def fix_exclude_v1():
+    """One time (dg, 30 Dec 2026): leads held at 2 out of 10 only because their website named a big company on the
+    exclude list (an integration with Salesforce, Microsoft or Google) get their real score back. The score is the
+    sum of its parts, still held down by the ICP read where that applied. Leads where the word is in the company
+    name, domain or title stay ruled out."""
+    data = load()
+    if data.get("fix_exclude_v1"):
+        return
+    fixed, by = 0, {}
+    for cid, leads in data["leads"].items():
+        c = data["clients"].get(cid) or {}
+        icp = c.get("icp") or {}
+        name = c.get("name", cid)
+        for l in leads.values():
+            rs = copy.deepcopy(l.get("score_reasons") or [])
+            changed = False
+            # country: a US state on the lead beats a guess from the website text
+            for r in rs:
+                if r.get("label") == "Country" and "outside your countries" in str(r.get("note", "")):
+                    hq = (l.get("hq") or "").strip().lower()
+                    last = hq.split(",")[-1].strip()
+                    cc = "us" if (last in enrich.US_STATES or hq in enrich.US_STATES) else \
+                         "ca" if (last in enrich.CA_PROVINCES or hq in enrich.CA_PROVINCES) else ""
+                    if cc and cc in (icp.get("countries") or []):
+                        r["points"] = r.get("max") or r.get("points")
+                        r["note"] = f"Based in {cc.upper()}"
+                        changed = True
+            # seniority: titles that now match (spelled out forms, and any senior title for partner led clients)
+            for r in rs:
+                if r.get("label") == "Seniority" and "is not one of your titles" in str(r.get("note", "")) \
+                        and enrich.title_ok(l.get("title", ""), icp):
+                    r["points"] = r.get("max") or r.get("points")
+                    r["note"] = f"{l.get('title', '')}, a title you want"
+                    changed = True
+            ro = [r for r in rs if r.get("label") == "Ruled out" and str(r.get("note", "")).startswith("Mentions ")]
+            if ro:
+                hits = [w.strip() for w in ro[0]["note"][len("Mentions "):].split(",") if w.strip()]
+                who = enrich.norm(" ".join([l.get("company", ""), l.get("domain", ""), l.get("title", ""),
+                                            l.get("what_they_do") or "", l.get("industry") or ""]))
+                if any((" " + enrich.norm(w) + " ") in (" " + who + " ") for w in hits):
+                    continue
+                rs = [r for r in rs if r is not ro[0]]
+                changed = True
+            if not changed:
+                continue
+            if any(r.get("label") not in ("Held down by the ICP match",) and not r.get("max") for r in rs):
+                continue  # other caps apply (buyer, competitor, target list); leave these for a full rescore
+            total = round(sum(float(r.get("points") or 0) for r in rs if r.get("max")), 1)
+            rs = [r for r in rs if r.get("label") != "Held down by the ICP match"]
+            fit = None
+            for r in rs:
+                m = re.search(r"\(AI: ([\d.]+)/10\)", str(r.get("note", "")))
+                if m and r.get("label") in ("Matches the ICP", "Fits as a partner"):
+                    fit = float(m.group(1))
+            if fit is not None and total > fit + 1.5:
+                total = round(fit + 1.5, 1)
+                rs.append({"label": "Held down by the ICP match", "points": 0, "max": 0,
+                           "note": f"The ICP read is {fit:g}/10, so the score cannot go above {total:g}"})
+            total = min(10.0, total)
+            l["score_reasons"] = rs
+            l["score"] = total
+            l["band"] = ("Excellent fit" if total >= 9 else "Strong fit" if total >= 8 else "Good fit" if total >= 7
+                         else "Possible fit" if total >= 6 else "Below 6")
+            fixed += 1
+            by[name] = by.get(name, 0) + 1
+    data["fix_exclude_v1"] = 1
+    data["fix_exclude_v1_report"] = ", ".join(f"{k}: {v}" for k, v in sorted(by.items())) or "none"
+    save()
+    print(f"FIX EXCLUDE: {fixed} leads rescored", flush=True)
+
 def sitepro_skip_public():
     """SitePro looks for channel partners: utilities, cities and other public bodies are its customers, so they are not scored."""
     data = load()
@@ -1200,6 +1271,10 @@ def seed():
         sitepro_icp_v3()
         sitepro_places_v1()
         sitepro_segments_v1()
+        try:
+            fix_exclude_v1()
+        except Exception as e:  # noqa: BLE001
+            print(f"fix_exclude_v1 error: {e}", flush=True)
         sitepro_icp_v4()
         sitepro_partners_only_v5()
         media_reach_v1()
@@ -4349,6 +4424,7 @@ def weekly_review(token):
            + ("\nPast contacts: " + data["tg_past_contacts_v1_report"] if data.get("tg_past_contacts_v1_report") else "")
            + ("\nRun slices: " + data["tg_run_slices_v1_report"] if data.get("tg_run_slices_v1_report") else "")
            + ("\nToo big: " + data["ph_too_big_v1_report"] if data.get("ph_too_big_v1_report") else "")
+           + ("\nExclude fix (scores given back): " + data["fix_exclude_v1_report"] if data.get("fix_exclude_v1_report") else "")
            + "\nDaily companies run (" + f"{DAILY_COMPANIES_N} each from {DAILY_COMPANIES_HOUR}:00 London): "
            + (((data.get("daily_companies") or {}).get("last") or "not run yet") + ", "
               + (" / ".join((data.get("daily_companies") or {}).get("report") or []) or "running"))

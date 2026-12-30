@@ -33,6 +33,15 @@ COUNTRY_WORDS = {
     "in": ["india", "bengaluru", "bangalore", "mumbai", "hyderabad", "pune", "new delhi", "gurugram", "noida", "chennai", "+91"],
     "sg": ["singapore", "+65"],
 }
+US_STATES = {x.lower() for x in """alabama al alaska ak arizona az arkansas ar california ca colorado co connecticut ct delaware de
+florida fl georgia ga hawaii hi idaho id illinois il indiana in iowa ia kansas ks kentucky ky louisiana la maine me maryland md
+massachusetts ma michigan mi minnesota mn mississippi ms missouri mo montana mt nebraska ne nevada nv ohio oh oklahoma ok
+oregon or pennsylvania pa tennessee tn texas tx utah ut vermont vt virginia va washington wa wisconsin wi wyoming wy""".split()}
+US_STATES |= {"new hampshire", "nh", "new jersey", "nj", "new mexico", "nm", "new york", "ny", "north carolina", "nc",
+              "north dakota", "nd", "rhode island", "ri", "south carolina", "sc", "south dakota", "sd", "west virginia", "wv",
+              "district of columbia", "dc", "usa", "united states", "us"}
+CA_PROVINCES = {"ontario", "on", "quebec", "qc", "british columbia", "bc", "alberta", "ab", "manitoba", "mb",
+                "saskatchewan", "sk", "nova scotia", "ns", "new brunswick", "nb", "canada"}
 TLD_COUNTRY = {".co.uk": "gb", ".uk": "gb", ".ca": "ca", ".com.au": "au", ".ae": "ae", ".ie": "ie", ".de": "de", ".nl": "nl", ".in": "in", ".co.in": "in", ".sg": "sg", ".com.sg": "sg"}
 
 
@@ -44,6 +53,70 @@ def _has(text, words):
 def _word_hits(text, words):
     t = " " + norm(text) + " "
     return [w for w in words if w and (" " + norm(w) + " ") in t]
+
+
+# Title matching (dg, 30 Dec 2026): "Chief Executive Officer" scored 0 for seniority at SitePro because only "ceo"
+# was on its list. Spelled out and short forms now match each other, and a partner led client (SitePro) accepts any
+# senior title at the partner company, since the owner, a VP or a director can all sign a partnership.
+TITLE_ALIASES = [("chief executive officer", "ceo"), ("chief technology officer", "cto"), ("chief operating officer", "coo"),
+                 ("chief revenue officer", "cro"), ("chief product officer", "cpo"), ("chief marketing officer", "cmo"),
+                 ("chief information officer", "cio"), ("chief financial officer", "cfo"),
+                 ("vice president", "vp"), ("cofounder", "co founder"), ("co-founder", "co founder")]
+SENIOR_RX = re.compile(r"\b(ceo|cto|coo|cro|cpo|cmo|cio|chief|president|founder|owner|partner|principal|managing director|"
+                       r"general manager|vp|svp|evp|head of|director)\b", re.I)
+
+
+def title_ok(t, icp):
+    if not t:
+        return []
+    words = icp.get("titles") or []
+    hit = _word_hits(t, words)
+    if hit:
+        return hit
+    low = " " + norm(t) + " "
+    for long_, short in TITLE_ALIASES:
+        low = low.replace(" " + norm(long_) + " ", " " + short + " ")
+    exp = [norm(w) for w in words]
+    for long_, short in TITLE_ALIASES:
+        exp = [w.replace(norm(long_), short) for w in exp]
+    hit = [w for w in exp if w and (" " + w + " ") in low]
+    if hit:
+        return hit
+    if icp.get("partners_only") or icp.get("segments"):
+        m = SENIOR_RX.search(t)
+        if m and not re.search(r"\b(assistant|associate|intern|coordinator)\b", t, re.I):
+            return [m.group(0)]
+    return []
+
+
+# Words that rule a lead out (dg, 30 Dec 2026). A single name such as "microsoft" or "salesforce" is meant to rule
+# out people who work at those companies, so it is checked against the company, its domain and the person's title
+# only. Read against the whole website it ruled out Pylon and Artisan for listing a Salesforce integration, and
+# ConnexPay and Vouched the same way. Words that describe a kind of business (staffing, recruitment, any phrase of
+# two or more words) are still read against the website too.
+GENERIC_EXCLUDE = {"staffing", "recruitment", "recruiting", "agency", "agencies", "consultancy", "consulting",
+                   "nonprofit", "charity", "government", "university", "school", "reseller", "freelance"}
+
+
+def exclude_hits(lead, icp, blob, short=""):
+    """short: the site's title and one line about the company. Generic words are read against that, not the whole
+    site, because almost every website has a careers page that says "recruitment" or "staffing agency"
+    (Protected Harbor's hospitals and AvaSure were ruled out that way, 30 Dec 2026)."""
+    words = icp.get("exclude") or []
+    who = " ".join([lead.get("company", ""), lead.get("domain", ""), lead.get("title", ""),
+                    (lead.get("domain", "") or "").split(".")[0]])
+    blob = " ".join([who, short or "", lead.get("what_they_do") or "", lead.get("industry") or ""])
+    out = []
+    for w in words:
+        if not w:
+            continue
+        nw = norm(w)
+        if " " in nw or nw in GENERIC_EXCLUDE:
+            hit = _word_hits(blob, [w])
+        else:
+            hit = _word_hits(who, [w])
+        out += hit
+    return out
 
 
 # ------------------------------------------------------------ find the company website
@@ -193,7 +266,7 @@ def score(lead, icp, site):
     # 2 who we'd invite
     if lead["lane"] in ("podcast", "speakers"):
         t = lead.get("title", "")
-        hit = _word_hits(t, icp.get("titles") or [])
+        hit = title_ok(t, icp)
         if hit:
             add("Seniority", 20, 20, f"{t}, a title you want")
         elif t:
@@ -239,6 +312,14 @@ def score(lead, icp, site):
     for tld, cc in TLD_COUNTRY.items():
         if dom.endswith(tld):
             found = cc
+    hq = (lead.get("hq") or "").strip()
+    if not found and hq:
+        # a US state on the lead beats a guess from the website text (Amsterdam, NY read as the Netherlands)
+        last = hq.split(",")[-1].strip().lower()
+        if last in US_STATES or hq.lower() in US_STATES:
+            found = "us"
+        elif last in CA_PROVINCES or hq.lower() in CA_PROVINCES:
+            found = "ca"
     if not found:
         for cc, words in COUNTRY_WORDS.items():
             if _has(" " + loc_text + " ", words):
@@ -310,7 +391,7 @@ def score(lead, icp, site):
         total = max(total, 7.0 if weak else 9.0)
         reasons.append({"label": "On the client's target list", "points": 0, "max": 0,
                         "note": tgt + (". The ICP read says weak fit, so it is kept at 7 for you to check, not 9" if weak else "")})
-    ex = _word_hits(blob, icp.get("exclude") or []) if not tgt else []
+    ex = exclude_hits(lead, icp, blob, (site["title"] + " " + site["about"]) if site else "") if not tgt else []
     if ex:
         total = min(total, 2.0)
         reasons.append({"label": "Ruled out", "points": 0, "max": 0, "note": "Mentions " + ", ".join(ex[:2])})
