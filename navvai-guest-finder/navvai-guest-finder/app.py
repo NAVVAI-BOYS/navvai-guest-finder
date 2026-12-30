@@ -2402,7 +2402,10 @@ def lead_lookup(token):
                     "Status: " + LOOKUP_STATUS.get(l.get("status"), l.get("status") or "")
                     + (f" on {l['sent'][:10]}" if isinstance(l.get("sent"), str) else "")]
             if l.get("score") is not None:
-                bits.append(f"Score {round(l['score'], 1)} of 10")
+                why_s = "; ".join(f"{r.get('label')} {r.get('points')}/{r.get('max')}: {r.get('note')}"
+                                  if r.get("max") else f"{r.get('label')}: {r.get('note')}"
+                                  for r in (l.get("score_reasons") or [])[:10])
+                bits.append(f"Score {round(l['score'], 1)} of 10" + (f" (why: {why_s})" if why_s else ""))
             if l.get("first_seen"):
                 bits.append(f"Found {l['first_seen'][:10]}")
             if l.get("replied"):
