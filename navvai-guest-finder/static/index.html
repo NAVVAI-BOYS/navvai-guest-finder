@@ -1087,7 +1087,7 @@ function renderLeads() {
       </div>
       <div class="scorebox ${sc === null ? "" : band(sc)}">
         ${sc === null ? `<span class="mut">Not scored yet</span>` : `<div class="ring" style="--p:${Math.max(0, Math.min(100, sc * 10))}"><div class="score"><b>${sc.toFixed(1)}</b><span>/10</span></div></div><span class="band">${esc(l.band)}</span>`}
-        <div><span class="status ${l.status === "ready" ? "ready" : ""}">${l.status === "uploaded" && l.source === "import" && (l.imported || {}).slice && !l.recontact ? "Scheduled runs" : (STATUS[l.status] || esc(l.status))}</span></div>
+        <div><span class="status ${l.status === "ready" ? "ready" : ""}">${["uploaded", "new"].includes(l.status) && l.source === "import" && (l.imported || {}).slice && !l.recontact ? "Scheduled runs" : (STATUS[l.status] || esc(l.status))}</span></div>
       </div>
       ${why ? `<details><summary>Why ${sc.toFixed(1)}</summary><ul class="why">${why}</ul></details>` : ""}
     </div>`;

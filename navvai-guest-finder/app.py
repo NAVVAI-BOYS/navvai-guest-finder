@@ -2611,6 +2611,10 @@ def recency_key(l):
 def tab_of(l):
     """Which list a lead shows in: uploads from earlier campaigns (recontacts) get their own Past contacts tab,
     apart from the scheduled runs' uploads."""
+    if l["status"] == "new" and l.get("source") == "import" and (l.get("imported") or {}).get("slice"):
+        # clients who approve every person (SitePro) get run leads in New; show them with the other run leads
+        # (dg, 30 Dec 2026). Their status stays new, so Send all for approval still picks them up
+        return "runs"
     if l["status"] == "uploaded":
         if l.get("recontact"):
             return "past"
