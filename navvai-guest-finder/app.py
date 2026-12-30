@@ -1749,6 +1749,10 @@ def hiring_until_target(cid, icp, log, already_good=0, pool_keys=()):
     idx = contacted_index(cid)
     per_round_usd = float(icp.get("max_usd") or 2)
     cap = float(os.environ.get("HIRING_MAX_USD", "6"))
+    if cid in HIRING_CAP_OVERRIDE:  # the daily run's small Apify budget (dg, 30 Dec 2026)
+        cap = HIRING_CAP_OVERRIDE[cid]
+        per_round_usd = min(per_round_usd, cap)
+        icp["max_usd"] = per_round_usd  # icp is this run's own copy, so the client's saved setting is untouched
     seen, out = set(), []
     good = already_good
     places = lanes.hiring_places(icp)
@@ -1810,6 +1814,7 @@ def hiring_until_target(cid, icp, log, already_good=0, pool_keys=()):
             break
     if good < want:
         log(f"Hiring: {good} of {want}. To find more, add hiring roles or places, or raise HIRING_MAX_USD in Render")
+    HIRING_SPENT[cid] = spent
     return out
 
 
@@ -4346,6 +4351,8 @@ def weekly_review(token):
            + "\nDaily companies run (" + f"{DAILY_COMPANIES_N} each from {DAILY_COMPANIES_HOUR}:00 London): "
            + (((data.get("daily_companies") or {}).get("last") or "not run yet") + ", "
               + (" / ".join((data.get("daily_companies") or {}).get("report") or []) or "running"))
+           + "\nApify this month (daily hiring runs, budget $" + f"{DAILY_APIFY_MONTH_USD:g}): $"
+           + f"{float((data.get('daily_apify') or {}).get('spent') or 0):.2f}"
            + "\n" + _lists_summary(data["leads"].get(cid, {}))
            + "\nSpeaker hiring check of older leads: " + (" / ".join((data.get("hiring_backfill_v1") or {}).get("report") or []) or ("running" if BG.get("backfill") and BG["backfill"].is_alive() else "not done yet"))
            + "\nJob re-check: " + (lambda j: f"{j['date'][:10]}, {j.get('checked', 0)} checked, {j.get('dropped', 0)} lost the tag" if j else "not done yet")(data.get("job_recheck")), "",
@@ -4940,6 +4947,14 @@ BG_CHECKED = [0.0]
 DAILY_COMPANIES = [x.strip() for x in os.environ.get("DAILY_COMPANIES", "Navvai,Protected Harbor,Skyrelis,SitePro").split(",") if x.strip()]
 DAILY_COMPANIES_N = int(os.environ.get("DAILY_COMPANIES_N", "50"))
 DAILY_COMPANIES_HOUR = int(os.environ.get("DAILY_COMPANIES_HOUR", "12"))
+# Daily hiring run through Apify (dg, 30 Dec 2026): LinkedIn job ads for every daily client except TradeGauge,
+# on a budget of about $20 a month for Apify, kept under with room to spare. Hiring runs first, then the companies
+# run, which goes on to the speakers at both sets of companies and their careers pages (one speaker run a day).
+DAILY_HIRING = [x.strip() for x in os.environ.get("DAILY_HIRING", "Navvai,Protected Harbor,Skyrelis,SitePro").split(",") if x.strip()]
+DAILY_HIRING_N = int(os.environ.get("DAILY_HIRING_N", "30"))
+DAILY_APIFY_MONTH_USD = float(os.environ.get("DAILY_APIFY_MONTH_USD", "15"))
+HIRING_CAP_OVERRIDE = {}
+HIRING_SPENT = {}
 
 
 def _london_now():
@@ -4982,6 +4997,36 @@ def daily_companies_loop():
                         st["report"].append(f"{nm}: no such client")
                         continue
                     _wait_idle(cid)
+                    hire_note = ""
+                    if nm.lower() in [h.lower() for h in DAILY_HIRING] and nm.lower() != "tradegauge" \
+                            and os.environ.get("APIFY_TOKEN"):
+                        month = ln.strftime("%Y-%m")
+                        ap = load().setdefault("daily_apify", {})
+                        if ap.get("month") != month:
+                            ap.clear(); ap.update({"month": month, "spent": 0.0})
+                        days_left = max(1, (calendar.monthrange(ln.year, ln.month)[1] - ln.day) + 1)
+                        left = max(0.0, DAILY_APIFY_MONTH_USD - ap.get("spent", 0.0))
+                        n_hire = max(1, len([h for h in DAILY_HIRING if h.lower() != "tradegauge"]))
+                        budget = round(left / days_left / n_hire, 3)
+                        if budget >= 0.03:
+                            HIRING_CAP_OVERRIDE[cid] = budget
+                            HIRING_SPENT.pop(cid, None)
+                            print(f"DAILY HIRING {nm}: {DAILY_HIRING_N} companies, Apify up to ${budget}", flush=True)
+                            try:
+                                do_run(cid, ["hiring"], {"hiring": DAILY_HIRING_N})
+                                time.sleep(20)
+                                _wait_idle(cid)
+                            finally:
+                                HIRING_CAP_OVERRIDE.pop(cid, None)
+                            used = float(HIRING_SPENT.get(cid) or 0)
+                            ap = load().setdefault("daily_apify", {})
+                            ap["spent"] = round(ap.get("spent", 0.0) + used, 3)
+                            save()
+                            runs_h = load()["runs"].get(cid, [])
+                            newh = (runs_h[0].get("new") or {}).get("hiring", 0) if runs_h and "hiring" in (runs_h[0].get("lanes") or []) else 0
+                            hire_note = f"{newh} hiring companies (Apify about ${used:.2f}), "
+                        else:
+                            hire_note = "hiring skipped, this month's Apify budget is used, "
                     print(f"DAILY COMPANIES {nm}: starting {DAILY_COMPANIES_N}", flush=True)
                     do_run(cid, ["companies"], {"companies": DAILY_COMPANIES_N})
                     time.sleep(20)
@@ -4991,7 +5036,7 @@ def daily_companies_loop():
                     newc = sum((r.get("new") or {}).get("hiring", 0) for r in last if "hiring" in (r.get("lanes") or []))
                     newp = sum((r.get("new") or {}).get("podcast", 0) for r in last[:1] if "podcast" in (r.get("lanes") or []))
                     st = load().setdefault("daily_companies", {})
-                    st.setdefault("report", []).append(f"{nm}: {newc} companies, {newp} speakers")
+                    st.setdefault("report", []).append(f"{nm}: {hire_note}{newc} companies, {newp} speakers")
                     save()
         except Exception as e:  # noqa: BLE001
             print(f"DAILY COMPANIES error: {e}", flush=True)

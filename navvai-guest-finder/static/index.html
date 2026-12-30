@@ -62,7 +62,7 @@ main{max-width:1240px;width:100%;margin:0 auto;padding:18px 24px 60px}
 .nav button{border:0;background:none;padding:8px 14px;border-radius:8px;font-weight:700;color:var(--muted);cursor:pointer}
 .nav button.on{background:var(--navy);color:#fff}
 .view{display:none}.view.on{display:block}
-.lanes{display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px}@media(max-width:1100px){.lanes{grid-template-columns:1fr}}
+.lanes{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}@media(max-width:1400px){.lanes{grid-template-columns:1fr 1fr}}@media(max-width:1100px){.lanes{grid-template-columns:1fr}}
 .lane{background:#fff;border:2px solid var(--line);border-radius:14px;padding:18px 20px;cursor:pointer;transition:border-color .15s}
 .lane.on{border-color:var(--orange);box-shadow:0 4px 18px rgba(255,130,16,.12)}
 .lane h2{margin:0;font-size:20px;display:flex;align-items:center;gap:10px}
@@ -395,6 +395,16 @@ body:not(.running) .log::after{display:none}
         <div class="stats" data-stats="companies"></div>
         <div class="srcs" data-srcs="companies"><span class="src on">Google search (cheap)</span><span class="src on">Directories and exhibitor lists</span><span class="src on">AI fit check</span></div>
       </div>
+      <div class="lane" data-lane="speakerhiring">
+        <h2><span class="dot"></span><span class="lico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 9a7 7 0 0 0 14 0M12 16v3"/><rect x="5" y="19" width="14" height="3" rx="1"/></svg></span>Speaker hiring</h2>
+        <p>Leaders who speak or guest on shows, at companies in the ICP that are hiring for the work this client helps with. Finds the companies, then the speakers there, then checks their careers pages.</p>
+        <div class="runrow">
+          <label>Check <select data-amt="speakerhiring" aria-label="How many companies"></select> companies</label>
+          <button class="btn" data-run="speakerhiring">Find speaker hiring</button>
+        </div>
+        <div class="stats" data-stats="speakerhiring"></div>
+        <div class="srcs" data-srcs="speakerhiring"><span class="src on">Companies in the ICP</span><span class="src on">Podcast and speaker search</span><span class="src on">Careers pages</span></div>
+      </div>
     </div>
     <div class="logwrap"><button class="btn small danger" id="stopBtn" type="button" style="display:none">Stop</button><div class="log" id="log"></div></div>
 
@@ -723,9 +733,18 @@ function renderTop() {
   $("#clientName").textContent = c.name;
   $("#clientIcp").textContent = (c.icp.summary || "No ICP summary yet. Add one under ICP and settings.") + (c.last_run ? ` · Last run ${new Date(c.last_run).toLocaleString()}` : "");
   $("#nCon").textContent = c.contacted ? `(${c.contacted.toLocaleString()})` : "";
-  for (const lane of ["podcast", "hiring", "companies"]) {
+  for (const lane of ["podcast", "hiring", "companies", "speakerhiring"]) {
     const n = (c.counts[lane] || {});
-    if (lane === "companies") {
+    if (lane === "companies" || lane === "speakerhiring") {
+      const sumOf = o => Object.values(o).reduce((a, b) => a + b, 0);
+      const rows = lane === "speakerhiring" ? [["Found", sumOf(n)], ["Ready to send", n.ready || 0], ["Sent", n.contacted || 0]]
+        : [["New", n.new || 0], ["Ready to send", n.ready || 0], ["Sent", n.contacted || 0]];
+      $(`[data-stats="${lane}"]`).innerHTML = rows
+        .map(([l, v]) => `<div class="stat"><b data-count="${v}">${v.toLocaleString()}</b><span>${l}</span></div>`).join("");
+      $$(`[data-stats="${lane}"] b[data-count]`).forEach(countUp);
+      continue;
+    }
+    if (false) {
       $(`[data-stats="companies"]`).innerHTML = [["New", n.new || 0], ["Ready to send", n.ready || 0], ["Sent", n.contacted || 0]]
         .map(([l, v]) => `<div class="stat"><b data-count="${v}">${v.toLocaleString()}</b><span>${l}</span></div>`).join("");
       $$(`[data-stats="companies"] b[data-count]`).forEach(countUp);
@@ -740,7 +759,7 @@ function renderTop() {
     $(`[data-srcs="${lane}"]`).innerHTML = list.map(([n2, on]) => `<span class="src ${on ? "on" : ""}" title="${on ? "On" : "Off: add its key in Render"}">${on ? "" : "○ "}${n2}</span>`).join("");
     if (S.amtFor !== c.id) { $(`[data-amt="${lane}"]`).value = String(c.icp[`target_${lane}`] || 100); }
   }
-  if (S.amtFor !== c.id) { $(`[data-amt="companies"]`).value = "100"; }
+  if (S.amtFor !== c.id) { $(`[data-amt="companies"]`).value = "100"; $(`[data-amt="speakerhiring"]`).value = "50"; }
   S.amtFor = c.id;
   syncSegs();
   $("#findBtn").title = src.emails ? "Find verified emails with Anymailfinder" : "Add ANYMAILFINDER_API_KEY in Render to find emails here";
@@ -804,7 +823,8 @@ $$(".lane").forEach(card => card.addEventListener("click", e => {
 function selectLane(lane) {
   // companies found in bulk sit in the same list as hiring companies, filtered to where they came from
   // Speaker hiring is a view of the podcast list: same leads and buttons, only people with a live job and an appearance
-  S.shv = lane === "speakerhiring" ? "sh" : ""; if (lane === "speakerhiring") lane = "podcast";
+  $$(".lane").forEach(x => x.classList.toggle("on", x.dataset.lane === lane));
+  S.shv = lane === "speakerhiring" ? "sh" : ""; if (lane === "speakerhiring") { lane = "podcast"; S.lane = "podcast"; S.co = ""; S.sel = new Set(); loadLeads(); return; }
   S.lane = lane === "companies" ? "hiring" : lane; S.sel = new Set();
   if (lane === "companies") S.co = "list"; else if (lane === "hiring") S.co = "all";
   $$(".lane").forEach(x => x.classList.toggle("on", x.dataset.lane === lane));
@@ -828,9 +848,11 @@ $$("[data-run]").forEach(b => b.onclick = async () => {
   const lane = b.dataset.run;
   selectLane(lane);
   try {
-    await api(`/api/clients/${S.cid}/run`, {method: "POST", json: {lanes: [lane], amounts: {[lane]: +$(`[data-amt="${lane}"]`).value}, preset: S.preset}});
+    // Speaker hiring: a companies run, which then goes on by itself to the speakers there and their careers pages
+    const runLane = lane === "speakerhiring" ? "companies" : lane;
+    await api(`/api/clients/${S.cid}/run`, {method: "POST", json: {lanes: [runLane], amounts: {[runLane]: +$(`[data-amt="${lane}"]`).value}, preset: S.preset}});
     const ps = (client().icp.presets || {})[S.preset];
-    startPoll("Finding " + ({podcast: "podcast guests and speakers", hiring: "hiring companies", companies: "companies in the ICP"})[lane] + (ps ? ` (${ps.label})` : ""));
+    startPoll("Finding " + ({podcast: "podcast guests and speakers", hiring: "hiring companies", companies: "companies in the ICP", speakerhiring: "speaker hiring: companies first, then the speakers there and who is hiring"})[lane] + (ps ? ` (${ps.label})` : ""));
   } catch (e) { toast(e.message); }
 });
 $("#stopBtn").onclick = async () => {
