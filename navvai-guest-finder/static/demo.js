@@ -82,7 +82,9 @@
       fit_note: "Exhibiting at the year's main finance tech show; sells to controllers.", status: "new", first_seen: d(1), country: "US"},
   ];
   [...HIRE].forEach(h => { const r = why(1.0, 0.8, 0.6, 0.8, 0.4, 0.3, 4.2, "Fits the ICP (AI: 7/10)"); h.score_reasons = r; h.score = sum(r); h.band = band(h.score); });
-  const ALL = [...LEADS, ...HIRE];
+  // the demo starts empty: press a Find button and the leads appear (dg, 31 Dec 2026)
+  const ALL = [];
+  void LEADS; void HIRE;
 
 
   // made up leads for a run, as many as were asked for (dg, 30 Dec 2026: asked for 20, the demo gave 3)
@@ -137,11 +139,19 @@
     if (kind < 0.45) { o.shows = 1; o.evidence = [{label: `Guest on ${pick(SHOWS)}: ${topic}`, url: "#"}]; }
     else if (kind < 0.85) { o.events = 1; o.evidence = [{label: `Speaker at ${pick(EVENTS)}: ${topic}`, url: "#"}]; }
     else { o.posts = 1 + Math.floor(rnd() * 3); o.evidence = [{label: `Article: ${topic}`, url: "#"}]; }
+    const fn = o.name.split(" ")[0].toLowerCase();
+    o.contacts = [{name: o.name, title, email: `${fn}@${o.domain}`, provider: "verified"}];
     if (sh || rnd() < 0.2) { o.signal = "Speaker hiring"; o.imported = {job_title: pick(JOBS), job_posted: (2 + Math.floor(rnd() * 20)) + " days ago", job_url: "#"}; }
     return P(o);
   }
   function genCompany(source) {
     const co = company(), fit = 6 + Math.floor(rnd() * 4), city = pick(CITIES), job = pick(JOBS);
+    const first1 = pick(FIRST), last1 = pick(LAST), first2 = pick(FIRST), last2 = pick(LAST), dm = dom(co);
+    const second = source === "companies" ? pick(["VP Sales", "Head of Partnerships", "Chief Revenue Officer"])
+      : (/marketing|demand|content/i.test(job) ? "VP Marketing" : "VP Sales");
+    const contacts = [
+      {name: `${first1} ${last1}`, title: "CEO", email: `${first1.toLowerCase()}@${dm}`, provider: "verified"},
+      {name: `${first2} ${last2}`, title: second, email: `${first2.toLowerCase()}.${last2.toLowerCase()}@${dm}`, provider: "verified"}];
     const r = why(1.0, 0.8, 0.6, 0.8, 0.4, 0.3, fit * 0.6, `Fits the ICP (AI: ${fit}/10)`);
     const score = sum(r);
     return {key: "demo" + (++n), lane: "hiring", source, company: co, domain: dom(co), hq: city, country: "US",
@@ -149,7 +159,7 @@
       hiring_for: source === "hiring" ? job : undefined, open_roles: source === "hiring" ? 1 + Math.floor(rnd() * 3) : undefined,
       evidence: [{label: source === "hiring" ? "Job ad" : `Exhibitor list, ${pick(EVENTS)} 2027`, url: "#"}],
       fit_note: source === "hiring" ? `Hiring a ${job.toLowerCase()} now, so growth is on the agenda.` : "Exhibiting at a finance tech show and selling to controllers.",
-      status: "new", first_seen: d(0), score, band: band(score), score_reasons: r};
+      status: "new", first_seen: d(0), score, band: band(score), score_reasons: r, contacts};
   }
   function makeRun(lane, amount) {
     const k = Math.max(1, Math.min(1000, +amount || 20));
