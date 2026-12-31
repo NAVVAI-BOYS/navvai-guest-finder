@@ -84,24 +84,85 @@
   [...HIRE].forEach(h => { const r = why(1.0, 0.8, 0.6, 0.8, 0.4, 0.3, 4.2, "Fits the ICP (AI: 7/10)"); h.score_reasons = r; h.score = sum(r); h.band = band(h.score); });
   const ALL = [...LEADS, ...HIRE];
 
-  const NEW_ON_RUN = [
-    P({name: "Hannah Brooks", title: "CEO", company: "Ridgeway Books", domain: "ridgewaybooks.example", hq: "Nashville, TN", employees: 70,
-      what_they_do: "Bookkeeping software for multi entity companies.", shows: 1,
-      evidence: [{label: "Guest on Scale Stories: Multi entity accounting done right", url: "#"}],
-      fit_note: "Founder led sales into finance leaders; just raised a Series A.",
-      r: why(1.0, 0.8, 0.6, 0.8, 0.4, 0.2, 4.8, "Accounting SaaS, CEO (AI: 8/10)"), age: 0}),
-    P({name: "Owen Patel", title: "VP Sales", company: "Linden Pay", domain: "lindenpay.example", hq: "Phoenix, AZ", employees: 110,
-      what_they_do: "B2B payments for distributors.", events: 1,
-      evidence: [{label: "Panel at Payments Week: Selling to the CFO", url: "#"}],
-      signal: "Speaker hiring", imported: {job_title: "Sales Development Representative", job_posted: "3 days ago", job_url: "#"},
-      fit_note: "Hiring SDRs while speaking about the CFO buyer: pipeline is on the agenda.",
-      r: why(1.0, 0.8, 0.6, 0.8, 0.4, 0.3, 5.4, "Payments, sales leader (AI: 9/10)"), age: 0}),
-    P({name: "Chloe Martin", title: "Co founder", company: "Petalgrid", domain: "petalgrid.example", hq: "Portland, OR", employees: 45,
-      what_they_do: "Budget planning for nonprofits and schools.", posts: 2,
-      evidence: [{label: "Article: Budgets people actually read", url: "#"}],
-      fit_note: "Strong public voice, but sells to nonprofits rather than companies.",
-      r: why(0.6, 0.8, 0.6, 0.2, 0.4, 0.3, 3.0, "Nonprofit buyer, weaker fit (AI: 5/10)"), age: 0}),
-  ];
+
+  // made up leads for a run, as many as were asked for (dg, 30 Dec 2026: asked for 20, the demo gave 3)
+  const FIRST = ["Alex", "Jordan", "Sam", "Taylor", "Morgan", "Casey", "Riley", "Jamie", "Avery", "Quinn", "Harper", "Rowan",
+    "Elena", "Marcus", "Nadia", "Victor", "Imani", "Felix", "Sofia", "Isaac", "Leah", "Arjun", "Mei", "Caleb", "Zara", "Omar",
+    "Lucia", "Ethan", "Grace", "Noah", "Ivy", "Theo", "Ruby", "Kai", "Nina", "Hugo", "Ada", "Miles", "Clara", "Dev"];
+  const LAST = ["Hart", "Lowell", "Reyes", "Banerjee", "Kowalski", "Mercer", "Odum", "Lindqvist", "Ferreira", "Nakamura",
+    "Ashby", "Delacroix", "Brennan", "Castillo", "Whitaker", "Iyer", "Sorensen", "Abara", "Holt", "Vance", "Moreau", "Quigley",
+    "Tanaka", "Ellery", "Rhodes", "Okonkwo", "Galloway", "Pruitt", "Sato", "Winslow"];
+  const CO_A = ["Cedar", "Beacon", "Granite", "Harbor", "Lumen", "Juniper", "Atlas", "Copper", "Silverline", "Bluefin", "Keystone",
+    "Northstar", "Orchard", "Pinecrest", "Redwood", "Tidewater", "Westbrook", "Ironleaf", "Foxglove", "Sablewood", "Brightwater",
+    "Highmark", "Larkspur", "Meridian", "Stonegate", "Willowmere", "Ashgrove", "Clearwell", "Driftwood", "Evergold"];
+  const CO_B = ["Ledger", "Books", "Pay", "Finance", "Close", "Billing", "Treasury", "Spend", "Analytics", "Audit", "Forecast",
+    "Revenue", "Payroll", "Capital Tools", "Reconcile"];
+  const WHAT = ["Close and reconciliation software for mid market finance teams.", "Spend management for growing companies.",
+    "Usage based billing for SaaS companies.", "Accounts payable automation for multi entity firms.",
+    "Forecasting and planning tools for FP&A teams.", "Revenue recognition software for subscription businesses.",
+    "Treasury and cash visibility for mid sized companies.", "Payroll and benefits platform for multi state employers.",
+    "Audit readiness software for controllers.", "B2B payments for distributors and wholesalers."];
+  const TITLES = ["CEO", "Co founder and CEO", "Founder", "Chief Revenue Officer", "VP Sales", "VP Marketing", "Head of Partnerships",
+    "CTO", "Chief Product Officer", "President", "Head of Growth", "Managing Director"];
+  const CITIES = ["Austin, TX", "Chicago, IL", "Boston, MA", "Denver, CO", "Seattle, WA", "Atlanta, GA", "Nashville, TN",
+    "Raleigh, NC", "Phoenix, AZ", "Salt Lake City, UT", "Columbus, OH", "Minneapolis, MN", "San Diego, CA", "Toronto, ON"];
+  const SHOWS = ["The Finance Stack", "Operators Unfiltered", "Revenue Rooms", "Scale Stories", "The CFO Desk", "SaaS After Hours",
+    "Growth Ledger", "Founders in Finance"];
+  const EVENTS = ["SaaS Growth Summit", "FinOps Live", "CFO Forum", "Payments Week", "Finance Tech Expo", "Mid Market Leaders Day"];
+  const TOPICS = ["why month end still takes ten days", "selling to the CFO", "building pipeline without cold calls",
+    "moving up market", "pricing for finance buyers", "the first ten enterprise customers", "hiring the first sales team",
+    "what finance teams actually buy"];
+  const JOBS = ["Enterprise Account Executive", "Content Marketing Manager", "Sales Development Representative", "Head of Partnerships",
+    "Demand Generation Manager"];
+  let seed = 7;
+  const rnd = () => (seed = (seed * 9301 + 49297) % 233280) / 233280;
+  const pick = a => a[Math.floor(rnd() * a.length)];
+  const used = new Set(ALL.map(l => l.company));
+  function company() {
+    for (let i = 0; i < 50; i++) {
+      const c = pick(CO_A) + " " + pick(CO_B);
+      if (!used.has(c)) { used.add(c); return c; }
+    }
+    const c = pick(CO_A) + " " + pick(CO_B) + " " + (used.size + 1); used.add(c); return c;
+  }
+  const dom = c => c.toLowerCase().replace(/[^a-z0-9]+/g, "") + ".example";
+  function genPerson(sh) {
+    const co = company(), kind = rnd(), title = pick(TITLES), topic = pick(TOPICS);
+    const fit = 6 + Math.floor(rnd() * 4);  // runs keep good fits, so mostly 6 to 9 out of 10
+    const city = pick(CITIES);
+    const o = {name: pick(FIRST) + " " + pick(LAST), title, company: co, domain: dom(co), hq: city, country: city.endsWith("ON") ? "CA" : "US",
+      employees: 30 + Math.floor(rnd() * 250), what_they_do: pick(WHAT), age: 0,
+      fit_note: `Sells to finance leaders at mid market companies; ${title.toLowerCase().includes("ceo") || title.includes("Founder") ? "the founder still leads big deals" : "owns the number for new business"}.`,
+      r: why(1.0, 0.8, 0.6, 0.8, 0.4, 0.3, fit * 0.6, `Finance software, ${title} (AI: ${fit}/10)`)};
+    if (kind < 0.45) { o.shows = 1; o.evidence = [{label: `Guest on ${pick(SHOWS)}: ${topic}`, url: "#"}]; }
+    else if (kind < 0.85) { o.events = 1; o.evidence = [{label: `Speaker at ${pick(EVENTS)}: ${topic}`, url: "#"}]; }
+    else { o.posts = 1 + Math.floor(rnd() * 3); o.evidence = [{label: `Article: ${topic}`, url: "#"}]; }
+    if (sh || rnd() < 0.2) { o.signal = "Speaker hiring"; o.imported = {job_title: pick(JOBS), job_posted: (2 + Math.floor(rnd() * 20)) + " days ago", job_url: "#"}; }
+    return P(o);
+  }
+  function genCompany(source) {
+    const co = company(), fit = 6 + Math.floor(rnd() * 4), city = pick(CITIES), job = pick(JOBS);
+    const r = why(1.0, 0.8, 0.6, 0.8, 0.4, 0.3, fit * 0.6, `Fits the ICP (AI: ${fit}/10)`);
+    const score = sum(r);
+    return {key: "demo" + (++n), lane: "hiring", source, company: co, domain: dom(co), hq: city, country: "US",
+      employees: 40 + Math.floor(rnd() * 250), what_they_do: pick(WHAT), invite: ["ceo", source === "companies" ? "sales" : "sales"],
+      hiring_for: source === "hiring" ? job : undefined, open_roles: source === "hiring" ? 1 + Math.floor(rnd() * 3) : undefined,
+      evidence: [{label: source === "hiring" ? "Job ad" : `Exhibitor list, ${pick(EVENTS)} 2027`, url: "#"}],
+      fit_note: source === "hiring" ? `Hiring a ${job.toLowerCase()} now, so growth is on the agenda.` : "Exhibiting at a finance tech show and selling to controllers.",
+      status: "new", first_seen: d(0), score, band: band(score), score_reasons: r};
+  }
+  function makeRun(lane, amount) {
+    const k = Math.max(1, Math.min(1000, +amount || 20));
+    const out = [];
+    if (lane === "podcast") { for (let i = 0; i < k; i++) out.push(genPerson(false)); }
+    else if (lane === "hiring") { for (let i = 0; i < k; i++) out.push(genCompany("hiring")); }
+    else {  // companies, and the Speaker hiring card: the companies, then speakers at them
+      for (let i = 0; i < k; i++) out.push(genCompany("companies"));
+      const sp = Math.max(1, Math.round(k * 0.3));
+      for (let i = 0; i < sp; i++) out.push(genPerson(i < Math.max(1, Math.round(sp * 0.4))));
+    }
+    return out;
+  }
 
   const tabOf = l => l.status;
   function counts() {
@@ -120,27 +181,32 @@
       watch_companies: [], countries: ["us", "ca"]},
     instantly: {has_key: false, key_hint: "", podcast_campaign: "", hiring_campaign: "", test_campaign: "", test_email: ""}});
 
-  const RUN = {running: false, started: 0, lines: [], lane: ""};
-  const SCRIPT = {
-    podcast: ["Reading the ICP: B2B software selling to finance teams", "Searching Apple Podcasts and podcast feeds for guests in the ICP",
-      "Found 214 episodes from the last 90 days, reading guest names", "Searching event speaker pages (finance tech, SaaS growth events)",
-      "Checking each company website and size", "AI fit check against the ICP", "Checking careers pages for live jobs in the client's hiring roles",
-      "Done. New: 3 podcast guests and speakers (1 Speaker hiring)"],
-    hiring: ["Pulling job ads for: enterprise account executive, content marketing manager", "Free job boards gave 38 companies",
-      "Checking company websites and size", "AI fit check against the ICP", "Done. New: 0 hiring companies (the demo keeps its list fixed)"],
-    companies: ["Searching directories and exhibitor lists for companies in the ICP", "Found 61 candidate companies", "Checking websites and size",
-      "AI fit check against the ICP", "Next: looking for speakers and podcast guests at these companies and checking who is hiring",
-      "Done. New: 3 podcast guests and speakers (1 Speaker hiring)"]};
+  const RUN = {running: false, started: 0, lines: [], lane: "", found: [], steps: []};
+  function stepsFor(lane, found) {
+    const ppl = found.filter(l => l.lane === "podcast"), sh = ppl.filter(l => l.signal === "Speaker hiring").length;
+    const cos = found.filter(l => l.lane === "hiring").length;
+    if (lane === "podcast") return ["Reading the ICP: B2B software selling to finance teams",
+      "Searching Apple Podcasts and podcast feeds for guests in the ICP", `Found ${ppl.length * 9 + 40} episodes from the last 90 days, reading guest names`,
+      "Searching event speaker pages (finance tech, SaaS growth events)", "Checking each company website and size", "AI fit check against the ICP",
+      `${ppl.length} good fits kept, the rest left out`, "Checking careers pages for live jobs in the client's hiring roles",
+      `Done. New: ${ppl.length} podcast guests and speakers (${sh} Speaker hiring)`];
+    if (lane === "hiring") return [`Pulling job ads for: ${JOBS.slice(0, 2).join(", ").toLowerCase()}`, `Job boards and LinkedIn gave ${cos * 2 + 12} companies`,
+      "Checking company websites and size", "AI fit check against the ICP", `Done. New: ${cos} hiring companies`];
+    return ["Searching directories and exhibitor lists for companies in the ICP", `Found ${cos * 2 + 15} candidate companies`,
+      "Checking websites and size", "AI fit check against the ICP", `${cos} companies kept`,
+      "Next: looking for speakers and podcast guests at these companies and checking who is hiring",
+      `Done. New: ${cos} companies in the ICP and ${ppl.length} speakers at them (${sh} Speaker hiring)`];
+  }
   const stamp = () => new Date().toTimeString().slice(0, 8);
 
   function runState() {
     if (RUN.running) {
-      const steps = SCRIPT[RUN.lane] || SCRIPT.podcast;
-      const k = Math.min(steps.length, Math.floor((Date.now() - RUN.started) / 1400) + 1);
+      const steps = RUN.steps;
+      const k = Math.min(steps.length, Math.floor((Date.now() - RUN.started) / 1300) + 1);
       while (RUN.lines.length < k) RUN.lines.push(stamp() + " " + steps[RUN.lines.length]);
       if (k >= steps.length) {
         RUN.running = false;
-        if (RUN.lane !== "hiring") for (const l of NEW_ON_RUN.splice(0).reverse()) ALL.unshift(l);
+        for (const l of RUN.found.slice().reverse()) ALL.unshift(l);
       }
     }
     return {running: RUN.running, log: RUN.lines.slice(), side_running: false, side_log: []};
@@ -159,8 +225,9 @@
     if (path === "/api/state") return {clients: [CLIENT()], sources: {apple: true, ai: true, serper: true, podcastindex: true, youtube: true, apify: true, adzuna: true, reed: false, emails: true},
       storage: "disk", alerts: [], alerts_email: false, search_spend: {spent: 0, cap: 150}};
     if (/\/run$/.test(path) && m === "POST") {
-      const lanes = (opts.json || {}).lanes || ["podcast"];
-      Object.assign(RUN, {running: true, started: Date.now(), lines: [], lane: lanes[0]});
+      const lanes = (opts.json || {}).lanes || ["podcast"], lane = lanes[0];
+      const found = makeRun(lane, ((opts.json || {}).amounts || {})[lane]);
+      Object.assign(RUN, {running: true, started: Date.now(), lines: [], lane, found, steps: stepsFor(lane, found)});
       return {started: true};
     }
     if (/\/run$/.test(path)) return runState();
