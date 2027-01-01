@@ -878,6 +878,14 @@ function selectLane(lane) {
   // companies found in bulk sit in the same list as hiring companies, filtered to where they came from
   // Speaker hiring is a view of the podcast list: same leads and buttons, only people with a live job and an appearance
   $$(".lane").forEach(x => x.classList.toggle("on", x.dataset.lane === lane));
+  // Buying signals tab (dg, 1 Jan 2027): every lead with a news signal, people or companies, one lane at a time
+  if (lane === "sigtab" || lane === "signals") {
+    S.sigtab = true; S.shv = ""; S.co = ""; S.sub = ""; S.sigk = "all"; S.sel = new Set();
+    S.lane = lane === "signals" ? "hiring" : (S.lane === "hiring" ? "hiring" : "podcast");
+    $$(".lane").forEach(x => x.classList.toggle("on", x.dataset.lane === "signals"));
+    loadLeads(); return;
+  }
+  S.sigtab = false;
   S.shv = lane === "speakerhiring" ? "sh" : ""; if (lane === "speakerhiring") { lane = "podcast"; S.lane = "podcast"; S.co = ""; S.sel = new Set(); loadLeads(); return; }
   S.lane = (lane === "companies" || lane === "signals") ? "hiring" : lane; S.sel = new Set();
   if (lane === "companies") S.co = "list"; else if (lane === "signals") S.co = "sig"; else if (lane === "hiring") S.co = "all";
@@ -956,12 +964,16 @@ function renderLaneTabs() {
   const c = client() || {counts: {}};
   const tot = lane => Object.values(c.counts[lane] || {}).reduce((a, b) => a + b, 0)
     + (lane === "hiring" ? Object.values(c.counts.companies || {}).reduce((a, b) => a + b, 0) : 0);
-  $("#laneTabs").innerHTML = `<button data-lt="podcast" class="${S.lane !== "hiring" && S.shv !== "sh" ? "on" : ""}">Podcast guests and speakers <i>${tot("podcast")}</i></button>`
-    + `<button data-lt="speakerhiring" class="${S.shv === "sh" ? "on" : ""}" title="Leaders who speak in public at a company hiring for the work the client helps with">${(c.icp || {}).partners_only ? "Speaker partners" : "Speaker hiring"} <i>${tot("speakerhiring")}</i></button>`
-    + `<button data-lt="hiring" class="${S.lane === "hiring" ? "on" : ""}">Companies <i>${tot("hiring")}</i></button>`
-    + (S.lane === "hiring" ? `<span class="subtype">Show: ${[["all", "All"], ["hire", "Hiring"], ["list", "In the ICP"], ["sig", "Signals"]].map(([v, t]) =>
+  $("#laneTabs").innerHTML = `<button data-lt="podcast" class="${S.lane !== "hiring" && S.shv !== "sh" && !S.sigtab ? "on" : ""}">Podcast guests and speakers <i>${tot("podcast")}</i></button>`
+    + `<button data-lt="speakerhiring" class="${S.shv === "sh" && !S.sigtab ? "on" : ""}" title="Leaders who speak in public at a company hiring for the work the client helps with">${(c.icp || {}).partners_only ? "Speaker partners" : "Speaker hiring"} <i>${tot("speakerhiring")}</i></button>`
+    + `<button data-lt="hiring" class="${S.lane === "hiring" && !S.sigtab ? "on" : ""}">Companies <i>${tot("hiring")}</i></button>`
+    + `<button data-lt="sigtab" class="${S.sigtab ? "on" : ""}" title="Every lead with a buying signal from the news: funding, launches, trade shows and the rest of this client's signals">Buying signals <i>${tot("signals")}</i></button>`
+    + (S.sigtab ? `<span class="subtype">Who: ${[["podcast", "People"], ["hiring", "Companies"]].map(([v, t]) =>
+        `<button data-sigl="${v}" class="${S.lane === v ? "on" : ""}">${t}</button>`).join("")}</span><span class="subtype">Signal: ${[["all", "All"], ...Object.entries(c.signal_kinds || {})].map(([v, t]) =>
+        `<button data-sigk="${v}" class="${(S.sigk || "all") === v ? "on" : ""}">${esc(t)}</button>`).join("")}</span>` : "")
+    + (S.lane === "hiring" && !S.sigtab ? `<span class="subtype">Show: ${[["all", "All"], ["hire", "Hiring"], ["list", "In the ICP"], ["sig", "Signals"]].map(([v, t]) =>
         `<button data-co="${v}" class="${(S.co || "all") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : "")
-    + (S.lane !== "hiring" ? `<span class="subtype">Show: ${[["all", "All"], ["pod", "Podcast guests"], ["spk", "Event speakers"], ["post", "Writers, posters and media"]].map(([v, t]) =>
+    + (S.lane !== "hiring" && !S.sigtab ? `<span class="subtype">Show: ${[["all", "All"], ["pod", "Podcast guests"], ["spk", "Event speakers"], ["post", "Writers, posters and media"]].map(([v, t]) =>
         `<button data-sub="${v}" class="${(S.sub || "all") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : "")
     + (() => { const n = {us: 0, ca: 0, other: 0}; (S.leads || []).forEach(l => n[ctry(l)]++); return n.other || (n.ca && n.us)
         ? `<span class="subtype">Country: ${[["usca", "US and Canada"], ["us", "US"], ["ca", "Canada"], ["other", `Other ${n.other}`], ["all", "All"]].map(([v, t]) =>
@@ -978,6 +990,8 @@ function renderLaneTabs() {
   $$("#laneTabs [data-lt]").forEach(b => b.onclick = () => selectLane(b.dataset.lt));
   $$("#laneTabs [data-sub]").forEach(b => b.onclick = () => { S.sub = b.dataset.sub; renderLaneTabs(); renderLeads(); });
   $$("#laneTabs [data-co]").forEach(b => b.onclick = () => { S.co = b.dataset.co; renderLaneTabs(); renderLeads(); });
+  $$("#laneTabs [data-sigk]").forEach(b => b.onclick = () => { S.sigk = b.dataset.sigk; S.sel = new Set(); renderLaneTabs(); renderLeads(); });
+  $$("#laneTabs [data-sigl]").forEach(b => b.onclick = () => { S.lane = b.dataset.sigl; S.sel = new Set(); loadLeads(); });
   $$("#laneTabs [data-pf]").forEach(b => b.onclick = () => { S.pf = b.dataset.pf; S.sel = new Set(); renderLaneTabs(); renderLeads(); });
   // dg's daily amounts (29 Dec 2026): 100 a day from the scheduled runs, 60 a day from the past campaign files
   $$("#laneTabs [data-from]").forEach(b => b.onclick = () => { S.from = b.dataset.from; S.sel = new Set();
@@ -990,8 +1004,8 @@ function renderLaneTabs() {
 function renderFilters() {
   renderLaneTabs();
   const cc = client()?.counts || {};
-  const n = {...(cc[S.shv === "sh" ? "speakerhiring" : S.lane] || {})};
-  if (S.lane === "hiring") for (const [k, v] of Object.entries(cc.companies || {})) n[k] = (n[k] || 0) + v;  // same list
+  const n = {...(cc[S.sigtab ? "signals" : S.shv === "sh" ? "speakerhiring" : S.lane] || {})};
+  if (S.lane === "hiring" && !S.sigtab) for (const [k, v] of Object.entries(cc.companies || {})) n[k] = (n[k] || 0) + v;  // same list
   const total = Object.values(n).reduce((a, b) => a + b, 0);
   $("#filters").innerHTML = FILTERS.map(([v, l]) => `<button data-f="${v}" class="${v === S.status ? "on" : ""}">${l}<i>${v === "all" ? total : (n[v] || 0)}</i></button>`).join("");
   // dg's daily amounts (29 Dec 2026): 100 a day from the scheduled runs, 60 a day from uploaded lists
@@ -1102,6 +1116,7 @@ function visibleLeads() {
   const bothFrom = S.leads.some(x => fromOf(x) === "past") && S.leads.some(x => fromOf(x) === "runs");
   return topPerFirm(S.leads.filter(l => (!isUp() || !S.grp || S.grp === "all" || (l.group || ((client()?.name || "").toLowerCase() === "tradegauge" ? "CPA firms" : "Other")) === S.grp)
     && (S.shv !== "sh" || isSH(l))
+    && (!S.sigtab || (l.signal_kind && (!S.sigk || S.sigk === "all" || l.signal_kind === S.sigk)))
     && (!bothFrom || (S.from || "runs") === "all" || fromOf(l) === (S.from || "runs"))
     && ((S.cty || "usca") === "all" || ((S.cty || "usca") === "usca" ? ctry(l) !== "other" : ctry(l) === S.cty))
     && (!isP || !S.sub || S.sub === "all" || (S.sub === "pod" ? l.shows : S.sub === "post" ? l.posts : l.events))
@@ -1657,7 +1672,7 @@ async function sigCheckPoll(cid) {
       msg.textContent = `Checking ${st.done || 0} of ${st.total || 0} companies, ${(st.free || 0) + (st.labelled || 0)} labelled so far`;
       setTimeout(() => sigCheckPoll(cid), 4000);
     } else {
-      msg.textContent = st.error ? "Stopped: " + st.error : `Done. ${(st.free || 0) + (st.labelled || 0)} leads labelled. Open Companies, Show: Signals, or look for the Signal tag`;
+      msg.textContent = st.error ? "Stopped: " + st.error : `Done. ${(st.free || 0) + (st.labelled || 0)} leads labelled. Open the Buying signals tab to see them`;
       loadLeads();
     }
   } catch (e) {}
