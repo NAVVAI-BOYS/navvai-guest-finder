@@ -141,6 +141,34 @@ def claude_signal_events(results, icp_summary, kind_label, kind_hint):
     return out
 
 
+def claude_company_signal(company, domain, results, kinds, today):
+    """One AI read of the news found for one named company: does any result report one of these events at this
+    company, inside its time window? kinds: {kind: (label, hint, days)}. Returns {"kind", "i", "event"} or None."""
+    if not results or not kinds:
+        return None
+    lines = "\n".join(f"[{i}] {r['title']} | {r.get('source', '')} {r.get('date', '')} | {r['snippet'][:220]}"
+                      for i, r in enumerate(results))
+    opts = "\n".join(f"- {k}: {v[0]} ({v[1]}), only if it happened in the last {v[2]} days" for k, v in kinds.items())
+    prompt = ("Today is " + today + ". These news results came from searching for the company " + company
+              + (" (" + domain + ")" if domain else "") + ".\n"
+              "Decide if any result reports one of these events at THIS company. Not a different company with a similar "
+              "name, not a customer or partner of it, not a list of many companies, and only inside the time window:\n"
+              + opts + "\nIf one fits, give the strongest one only: the kind code, the result number and the event in one "
+              'plain line of at most 12 words (for example: Raised a $12M Series A). Return only a JSON array with at most '
+              'one object {"kind","i","event"}, or [] if nothing fits.\n\n' + lines)
+    got = _claude_json(prompt, max_tokens=400)
+    for g in got or []:
+        if not isinstance(g, dict) or g.get("kind") not in kinds:
+            continue
+        try:
+            i = int(g.get("i"))
+            results[i]
+        except (TypeError, ValueError, IndexError):
+            continue
+        return {"kind": g["kind"], "i": i, "event": str(g.get("event") or "").strip()[:140]}
+    return None
+
+
 def search_shows(term, country="us", limit=40):
     q = urllib.parse.urlencode({"media": "podcast", "term": term, "country": country, "limit": limit})
     data = apple_json(f"https://itunes.apple.com/search?{q}")

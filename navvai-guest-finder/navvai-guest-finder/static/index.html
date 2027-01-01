@@ -350,6 +350,8 @@ body:not(.running) .log::after{display:none}
 .lane .stat span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
 .lane .srcs{margin-top:auto;padding-top:12px}
 .lane-wide{grid-column:1/-1}
+.sigcheck{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px}.sigcheck .mut{font-size:13px}
+.lane-group{display:flex;align-items:baseline;gap:12px;margin:10px 0 -4px;padding:0 2px}.lane-group h3{margin:0;font-size:15px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink,#1a1a1a)}.lane-group span{color:var(--muted);font-size:13px}.lane-group:first-child{margin-top:0}
 .sigs{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
 .sigs label{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;border:1px solid var(--line,#e3e6ee);background:#fff;font-size:13px;font-weight:600;cursor:pointer}
 .sigs label.on{background:#fff4ec;border-color:#ffb27a;color:#b34d00}
@@ -389,6 +391,7 @@ body:not(.running) .log::after{display:none}
   <section class="view on" id="v-leads">
     <div class="presetbar" id="presetBar" style="display:none"></div>
     <div class="lanes">
+      <div class="lane-group lane-wide"><h3>Find people</h3><span>Fit the ICP and show up in public</span></div>
       <div class="lane on" data-lane="podcast">
         <h2><span class="dot"></span><span class="lico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/></svg></span>Podcast guests and speakers</h2>
         <p>People in the ICP who guest on other shows, speak at events, or post about their field.</p>
@@ -399,16 +402,6 @@ body:not(.running) .log::after{display:none}
         <div class="stats" data-stats="podcast"></div>
         <div class="srcs" data-srcs="podcast"></div>
       </div>
-      <div class="lane" data-lane="hiring">
-        <h2><span class="dot"></span><span class="lico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/></svg></span>Hiring companies</h2>
-        <p>Companies hiring for a role this client helps with. We invite the CEO and the head of that area.</p>
-        <div class="runrow">
-          <label><span class="rl">How many new companies</span><select data-amt="hiring" aria-label="How many hiring companies"></select></label>
-          <button class="btn" data-run="hiring">Find hiring companies</button>
-        </div>
-        <div class="stats" data-stats="hiring"></div>
-        <div class="srcs" data-srcs="hiring"></div>
-      </div>
       <div class="lane" data-lane="companies">
         <h2><span class="dot"></span><span class="lico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-6h6v6"/></svg></span>Companies in the ICP</h2>
         <p>Companies that fit, from directories and exhibitor lists. We invite the CEO and the sales or partnerships lead.</p>
@@ -418,6 +411,17 @@ body:not(.running) .log::after{display:none}
         </div>
         <div class="stats" data-stats="companies"></div>
         <div class="srcs" data-srcs="companies"><span class="src on">Google search (cheap)</span><span class="src on">Directories and exhibitor lists</span><span class="src on">AI fit check</span></div>
+      </div>
+      <div class="lane-group lane-wide"><h3>Buying signals</h3><span>Fit the ICP and have a reason to act now</span></div>
+      <div class="lane" data-lane="hiring">
+        <h2><span class="dot"></span><span class="lico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/></svg></span>Hiring companies</h2>
+        <p>Companies hiring for a role this client helps with. We invite the CEO and the head of that area.</p>
+        <div class="runrow">
+          <label><span class="rl">How many new companies</span><select data-amt="hiring" aria-label="How many hiring companies"></select></label>
+          <button class="btn" data-run="hiring">Find hiring companies</button>
+        </div>
+        <div class="stats" data-stats="hiring"></div>
+        <div class="srcs" data-srcs="hiring"></div>
       </div>
       <div class="lane" data-lane="speakerhiring">
         <h2><span class="dot"></span><span class="lico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 9a7 7 0 0 0 14 0M12 16v3"/><rect x="5" y="19" width="14" height="3" rx="1"/></svg></span><span id="shTitle">Speaker hiring</span></h2>
@@ -430,13 +434,14 @@ body:not(.running) .log::after{display:none}
         <div class="srcs" data-srcs="speakerhiring"><span class="src on">Companies in the ICP</span><span class="src on">Podcast and speaker search</span><span class="src on">Careers pages</span></div>
       </div>
       <div class="lane lane-wide" data-lane="signals">
-        <h2><span class="dot"></span><span class="lico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h3l3-8 4 16 3-8h7"/></svg></span>Buying signals</h2>
+        <h2><span class="dot"></span><span class="lico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h3l3-8 4 16 3-8h7"/></svg></span>Company news</h2>
         <p>Companies in the ICP that just had a moment that makes them likely to buy. Tick the signals, pick how many, and it finds the companies, then the speakers there. The daily run looks for the ticked signals too.</p>
         <div class="sigs" id="sigPick"></div>
         <div class="runrow">
           <label><span class="rl">How many companies with a signal</span><select data-amt="signals" aria-label="How many companies with a signal"></select></label>
           <button class="btn" data-run="signals">Find signals</button>
         </div>
+        <div class="sigcheck"><button class="btn small ghost" id="sigCheckBtn" type="button">Check current leads for signals</button><span class="mut" id="sigCheckMsg"></span></div>
         <div class="stats" data-stats="signals"></div>
         <div class="srcs" data-srcs="signals"><span class="src on">Google News</span><span class="src on">Apple Podcasts</span><span class="src on">AI fit check</span><span class="src on">Podcast and speaker search</span></div>
       </div>
@@ -1152,7 +1157,7 @@ function renderLeads() {
     return `<div class="lead ${S.sel.has(l.key) ? "sel" : ""}" style="--i:${Math.min(li, 12)}">
       <input type="checkbox" data-key="${esc(l.key)}" ${S.sel.has(l.key) ? "checked" : ""} aria-label="Select">
       <div>
-        <div class="top"><span class="ltype ${leadType(l)[1]}">${leadType(l)[0]}</span>${l.signal ? `<span class="ltype ${l.signal === "Speaker hiring" ? "t-ok" : "t-rep"}" title="From the nightly run. The job is never mentioned in the email">${esc(l.signal)}</span>` : ""}${dcFlag(l)}${l.replied ? `<span class="ltype t-rep">Replied</span>` : ""}${l.group ? `<span class="ltype t-list">${esc(l.group)}</span>` : ""}${l.send_after && l.send_after > new Date().toISOString().slice(0, 10) ? `<span class="ltype t-std" title="Their talk has not happened yet, so Send holds them until this date">Send after ${esc(l.send_after)}</span>` : ""}${l.role_mix === "both" ? `<span class="ltype t-ok" title="Hiring for content and pipeline roles at the same time">Content and pipeline</span>` : l.role_mix === "content" ? `<span class="ltype t-rep">Content hire</span>` : l.role_mix === "pipeline" ? `<span class="ltype t-spk">Pipeline hire</span>` : ""}${onList(l) ? `<span class="ltype t-list" title="This company is on the client's own target list">On ${esc(client()?.name || "client")}'s list</span>` : ""}${l.segment === "partner" ? `<span class="ltype t-ok">Potential partner</span>` : l.segment === "buyer" ? `<span class="ltype t-rep" title="A utility or operator: a possible customer, not a channel partner">Potential buyer</span>` : l.segment === "competitor" ? `<span class="ltype t-std" title="Sells its own SCADA, monitoring or cloud platform">Competitor</span>` : l.segment === "neither" ? `<span class="ltype t-std" title="Not one of the partner or buyer types in the ICP">Not a partner type</span>` : l.segment === "unsure" ? `<span class="ltype t-std" title="Could not tell if this company is a partner or a buyer. Check before sending for approval">Check type</span>` : ""}${l.approval === "yes" ? `<span class="ltype t-ok">Client approved</span>` : l.approval === "no" ? `<span class="ltype t-std">Client said no</span>` : l.status === "awaiting" ? `<span class="ltype t-rep">Awaiting approval</span>` : ""}${(l.contacts || []).some(p => p.draft && p.draft.fallback && !p.draft.edited) ? `<span class="ltype t-std" title="The personal line could not be written, so this is the standard email. Tick it and press Write emails to try again">Standard email</span>` : ""}${top}</div>
+        <div class="top"><span class="ltype ${leadType(l)[1]}">${leadType(l)[0]}</span>${l.lane !== "hiring" && l.signal_label ? `<span class="ltype t-hire" title="${esc(l.signal_event || "")}. Internal only, never in the email">Signal: ${esc(l.signal_label)}</span>` : ""}${l.signal ? `<span class="ltype ${l.signal === "Speaker hiring" ? "t-ok" : "t-rep"}" title="From the nightly run. The job is never mentioned in the email">${esc(l.signal)}</span>` : ""}${dcFlag(l)}${l.replied ? `<span class="ltype t-rep">Replied</span>` : ""}${l.group ? `<span class="ltype t-list">${esc(l.group)}</span>` : ""}${l.send_after && l.send_after > new Date().toISOString().slice(0, 10) ? `<span class="ltype t-std" title="Their talk has not happened yet, so Send holds them until this date">Send after ${esc(l.send_after)}</span>` : ""}${l.role_mix === "both" ? `<span class="ltype t-ok" title="Hiring for content and pipeline roles at the same time">Content and pipeline</span>` : l.role_mix === "content" ? `<span class="ltype t-rep">Content hire</span>` : l.role_mix === "pipeline" ? `<span class="ltype t-spk">Pipeline hire</span>` : ""}${onList(l) ? `<span class="ltype t-list" title="This company is on the client's own target list">On ${esc(client()?.name || "client")}'s list</span>` : ""}${l.segment === "partner" ? `<span class="ltype t-ok">Potential partner</span>` : l.segment === "buyer" ? `<span class="ltype t-rep" title="A utility or operator: a possible customer, not a channel partner">Potential buyer</span>` : l.segment === "competitor" ? `<span class="ltype t-std" title="Sells its own SCADA, monitoring or cloud platform">Competitor</span>` : l.segment === "neither" ? `<span class="ltype t-std" title="Not one of the partner or buyer types in the ICP">Not a partner type</span>` : l.segment === "unsure" ? `<span class="ltype t-std" title="Could not tell if this company is a partner or a buyer. Check before sending for approval">Check type</span>` : ""}${l.approval === "yes" ? `<span class="ltype t-ok">Client approved</span>` : l.approval === "no" ? `<span class="ltype t-std">Client said no</span>` : l.status === "awaiting" ? `<span class="ltype t-rep">Awaiting approval</span>` : ""}${(l.contacts || []).some(p => p.draft && p.draft.fallback && !p.draft.edited) ? `<span class="ltype t-std" title="The personal line could not be written, so this is the standard email. Tick it and press Write emails to try again">Standard email</span>` : ""}${top}</div>
         <div class="what">${l.what_they_do ? esc(l.what_they_do) : `<span class="mut">No description found on their website.</span>`}</div>
         <div class="facts">${facts}</div>
         <div class="because">${because}</div>
@@ -1641,6 +1646,31 @@ async function boot() {
 syncSegs();
 boot();
 }
+
+// Signal check of the leads already in the app (dg, 1 Jan 2027)
+async function sigCheckPoll(cid) {
+  try {
+    const st = await api(`/api/clients/${cid}/signal-check`);
+    const msg = $("#sigCheckMsg");
+    if (!st || !st.started) { if (msg) msg.textContent = ""; return; }
+    if (st.running) {
+      msg.textContent = `Checking ${st.done || 0} of ${st.total || 0} companies, ${(st.free || 0) + (st.labelled || 0)} labelled so far`;
+      setTimeout(() => sigCheckPoll(cid), 4000);
+    } else {
+      msg.textContent = st.error ? "Stopped: " + st.error : `Done. ${(st.free || 0) + (st.labelled || 0)} leads labelled. Open Companies, Show: Signals, or look for the Signal tag`;
+      loadLeads();
+    }
+  } catch (e) {}
+}
+document.addEventListener("click", async e => {
+  if (!e.target.closest("#sigCheckBtn")) return;
+  e.stopPropagation();
+  const c = client(); if (!c) return;
+  const st = await api(`/api/clients/${c.id}/signal-check`, {method: "POST"});
+  if (window.GF_DEMO) return;
+  $("#sigCheckMsg").textContent = st && st.started ? "Started. This checks every lead not yet sent" : "Already running";
+  sigCheckPoll(c.id);
+}, true);
 </script>
 </body>
 </html>

@@ -4417,7 +4417,15 @@ def signal_from_note(note):
 def _buying_signal(l):
     if l.get("signal_kind") in lanes.SIGNALS:
         return lanes.SIGNALS[l["signal_kind"]][0]
-    return (signal_from_note(l.get("fit_note")) or {}).get("signal_label") or "No buying signal"
+    lab = (signal_from_note(l.get("fit_note")) or {}).get("signal_label")
+    if lab:
+        return lab
+    # Hiring leads sit in the same table, so every signal's reply rate can be compared side by side.
+    if "Speaker hiring" in (l.get("signal"), l.get("group")):
+        return "Speaker hiring"
+    if l.get("signal") == "Hiring" or l.get("lane") == "hiring" or l.get("source") == "hiring":
+        return "Hiring"
+    return "No buying signal"
 
 
 def source_results(cid, since=""):
@@ -4503,6 +4511,7 @@ def weekly_review(token):
            + ("\nRun slices: " + data["tg_run_slices_v1_report"] if data.get("tg_run_slices_v1_report") else "")
            + ("\nToo big: " + data["ph_too_big_v1_report"] if data.get("ph_too_big_v1_report") else "")
            + ("\nExclude fix (scores given back): " + data["fix_exclude_v1_report"] if data.get("fix_exclude_v1_report") else "")
+           + ("\nSignal check of current leads:\n" + data["signal_check_v1_report"] if data.get("signal_check_v1_report") else "")
            + "\nDaily companies run (" + f"{DAILY_COMPANIES_N} each from {DAILY_COMPANIES_HOUR}:00 London): "
            + (((data.get("daily_companies") or {}).get("last") or "not run yet") + ", "
               + (" / ".join((data.get("daily_companies") or {}).get("report") or []) or "running"))
@@ -5253,16 +5262,171 @@ def daily_signals(cid, nm):
     return f"{n} signal companies"
 
 
+# Signal check on leads already in the app (dg, 1 Jan 2027): every lead not yet sent is checked against the
+# client's own signals. Free first (the Fit note of scheduled imports), then one news search and one AI read per
+# company (about $0.002 a company), plus a free Apple Podcasts look for a quiet company show where that signal is on.
+SIGNAL_CHECK = {}
+SIGNAL_RECHECK_DAYS = 14
+SIGNAL_CHECK_MAX = 2000
+
+
+def _signal_window(kind):
+    return 365 if lanes.SIGNALS[kind][3] == "qdr:y" else 120
+
+
+def _quiet_show(company):
+    from datetime import date, timedelta
+    try:
+        shows = sources.search_shows(company, "us", 10)
+    except Exception:  # noqa: BLE001
+        return None
+    want = norm_company(company)
+    old, dead = (date.today() - timedelta(days=60)).isoformat(), (date.today() - timedelta(days=730)).isoformat()
+    for sh in shows:
+        if want and want in norm_company(sh.get("author") or "") and sh.get("latest") and dead < sh["latest"] < old \
+                and (sh.get("episodes") or 0) >= 5:
+            return sh
+    return None
+
+
+def signal_check(cid, limit=SIGNAL_CHECK_MAX):
+    """Label the client's leads that are not yet sent with a buying signal where one applies. Leads at the same
+    company share the result. Runs in the background; SIGNAL_CHECK[cid] holds the progress."""
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import date
+    st = SIGNAL_CHECK.setdefault(cid, {})
+    st.update(running=True, started=now(), done=0, total=0, labelled=0, free=0, by={}, error="")
+    try:
+        data = load()
+        c = data["clients"].get(cid) or {}
+        leads = data["leads"].get(cid, {})
+        kinds = [k for k in relevant_signals(c) if k in lanes.SIGNALS]
+        news = {k: (lanes.SIGNALS[k][0], lanes.SIGNALS[k][1], _signal_window(k)) for k in kinds
+                if lanes.SIGNALS[k][2] == "news"}
+        open_ = [l for l in leads.values() if l.get("status") not in ("contacted", "skipped") and not l.get("sent")]
+        for l in leads.values():  # free: the scheduled runs already put the signal in the Fit note, before any send
+            if not l.get("signal_kind"):
+                got = signal_from_note(l.get("fit_note"))
+                if got and got["signal_kind"] in kinds:
+                    l.update(got)
+                    st["free"] += 1
+                    st["by"][got["signal_label"]] = st["by"].get(got["signal_label"], 0) + 1
+        cutoff = time.time() - SIGNAL_RECHECK_DAYS * 86400
+        groups = {}
+        for l in open_:
+            if l.get("signal_kind") or (l.get("signal_checked_ts") or 0) > cutoff:
+                continue
+            company = (l.get("company") or "").strip()
+            key = norm_domain(l.get("domain") or "") or norm_company(company)
+            if key and company:
+                groups.setdefault(key, []).append(l)
+        todo = list(groups.items())[:limit]
+        st["total"] = len(todo)
+        today = date.today().isoformat()
+
+        def check(item):
+            _, ls = item
+            company, domain = ls[0].get("company", ""), norm_domain(ls[0].get("domain") or "")
+            hit = None
+            if news and os.environ.get("SERPER_API_KEY"):
+                try:
+                    res = sources.serper_news(f'"{company}"', num=10, when="qdr:y") or []
+                    got = sources.claude_company_signal(company, domain, res, news, today)
+                    if got:
+                        r = res[got["i"]]
+                        hit = (got["kind"], got["event"] or r["title"][:120], r["link"], r.get("date", ""))
+                except Exception as e:  # noqa: BLE001
+                    print(f"SIGNAL CHECK {company}: {e}", flush=True)
+            if not hit and "quiet_podcast" in kinds:
+                sh = _quiet_show(company)
+                if sh:
+                    hit = ("quiet_podcast", f"Podcast {sh['name'][:60]} quiet since {sh['latest']}", sh.get("url", ""), sh["latest"])
+            return ls, hit
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for ls, hit in pool.map(check, todo):
+                ts = time.time()
+                for l in ls:
+                    l["signal_checked_ts"] = ts
+                    if hit:
+                        kind, event, url, when = hit
+                        l.update(signal_kind=kind, signal_label=lanes.SIGNALS[kind][0], signal_event=event)
+                        ev = l.setdefault("evidence", [])
+                        if url and not any(e.get("url") == url for e in ev):
+                            ev.append({"label": event[:120], "url": url, "date": when})
+                if hit:
+                    st["labelled"] += len(ls)
+                    st["companies"] = st.get("companies", 0) + 1
+                    lab = lanes.SIGNALS[hit[0]][0]
+                    st["by"][lab] = st["by"].get(lab, 0) + len(ls)
+                st["done"] += 1
+                if st["done"] % 25 == 0:
+                    save()
+        save()
+    except Exception as e:  # noqa: BLE001
+        st["error"] = str(e)[:200]
+        print(f"SIGNAL CHECK failed for {cid}: {e}", flush=True)
+    finally:
+        st["running"] = False
+        st["finished"] = now()
+    return st
+
+
+def signal_check_report(st):
+    by = ", ".join(f"{k} {v}" for k, v in sorted(st.get("by", {}).items(), key=lambda x: -x[1])) or "none"
+    return (f"{st.get('free', 0) + st.get('labelled', 0)} leads labelled ({st.get('free', 0)} from notes, "
+            f"{st.get('labelled', 0)} at {st.get('companies', 0)} companies from news) after checking {st.get('done', 0)} of {st.get('total', 0)} "
+            f"companies. By signal: {by}")
+
+
+def signal_check_all_v1():
+    """One time after the deploy: check every client's current leads once, one client at a time."""
+    data = load()
+    if data.get("signal_check_v1"):
+        return
+    out = []
+    for cid, c in list(data["clients"].items()):
+        st = signal_check(cid)
+        out.append(f"{c.get('name', cid)}: {signal_check_report(st)}")
+    data = load()
+    data["signal_check_v1"] = 1
+    data["signal_check_v1_report"] = "\n".join(out)
+    save()
+    print("SIGNAL CHECK all done", flush=True)
+
+
+@app.post("/api/clients/<cid>/signal-check")
+def signal_check_start(cid):
+    client_or_404(cid)
+    if (SIGNAL_CHECK.get(cid) or {}).get("running"):
+        return jsonify(started=False, **SIGNAL_CHECK[cid])
+    threading.Thread(target=signal_check, args=(cid,), daemon=True).start()
+    time.sleep(0.3)
+    return jsonify(started=True, **SIGNAL_CHECK.get(cid, {}))
+
+
+@app.get("/api/clients/<cid>/signal-check")
+def signal_check_state(cid):
+    client_or_404(cid)
+    st = dict(SIGNAL_CHECK.get(cid) or {})
+    if st:
+        st["report"] = signal_check_report(st)
+    return jsonify(st)
+
+
 def ensure_background():
     """Keep the background jobs running: autosave and daily backup, the weekly job re-check and the one time clean
     up. Called at start and at most once a minute on visits, so a restart can never leave them off (on 29 Dec 2026
     the clean up did not start by itself after a restart)."""
     BG_CHECKED[0] = time.time()
     store.ensure_autosave()
-    for name, target in (("jobs", jobs_loop), ("backfill", hiring_backfill_v1), ("daily", daily_companies_loop)):
+    for name, target in (("jobs", jobs_loop), ("backfill", hiring_backfill_v1), ("daily", daily_companies_loop),
+                         ("sigcheck", signal_check_all_v1)):
         t = BG.get(name)
         if name == "backfill" and (t is not None or load().get("hiring_backfill_v1")):
             continue  # runs once per start at most, and never again once done
+        if name == "sigcheck" and (t is not None or load().get("signal_check_v1")):
+            continue  # the one time signal check of current leads
         if t is None or not t.is_alive():
             BG[name] = threading.Thread(target=target, daemon=True)
             BG[name].start()
