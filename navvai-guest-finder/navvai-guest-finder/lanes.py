@@ -1019,6 +1019,13 @@ SIGNALS = {
     "deal_services": ("New deal services practice", "launched or grew a transaction advisory, quality of earnings or M&A services practice, or hired a partner to lead one", "news", "qdr:y"),
     "rollup": ("Roll up in water and pump distribution", "a water, wastewater or pump distributor, rep firm or integrator buying regional firms or being bought into a platform", "news", "qdr:y"),
     "quiet_podcast": ("Company podcast gone quiet", "a company podcast with no new episode for two months or more", "podcast", ""),
+    # added 1 Jan 2027 (dg)
+    "new_gtm_leader": ("New head of marketing or sales", "appointed a new CMO, VP or head of marketing, CRO, or VP or head of sales", "news", "qdr:m"),
+    "new_tech_leader": ("New technology leader", "appointed a new CIO, CTO, CISO or head of IT or infrastructure", "news", "qdr:m"),
+    "new_ai_leader": ("New head of AI", "appointed or created a head of AI, chief AI officer, VP of AI or AI governance lead", "news", "qdr:m"),
+    "ehr_move": ("Moving to a new patient records system", "announced or went live on a new EHR or patient records system, for example an Epic or Oracle Health go live", "news", "qdr:y"),
+    "partner_programme": ("Joined a partner programme", "became a certified or premier integrator, or joined a technology partner programme (for example Inductive Automation, Ignition)", "news", "qdr:y"),
+    "water_grants": ("Won grant funded water work", "a water or wastewater integrator or engineering firm won a project funded by a grant, state revolving fund or infrastructure programme", "news", "qdr:y"),
 }
 
 

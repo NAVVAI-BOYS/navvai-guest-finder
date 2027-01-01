@@ -212,7 +212,8 @@
     return c;
   }
   let SIGS_ON = ["funding", "tradeshow", "acquisition", "launch"];
-  const CLIENT = () => ({signals: SIGS_ON, signal_kinds: SIG, id: "demo", name: "Demo", website: "", last_run: d(0), contacted: ALL.filter(l => l.status === "contacted").length,
+  const SIG_SHOWN = Object.fromEntries(["funding", "tradeshow", "acquisition", "new_market", "launch", "quiet_podcast"].map(k => [k, SIG[k]]));
+  const CLIENT = () => ({signals: SIGS_ON, signal_kinds: SIG_SHOWN, id: "demo", name: "Demo", website: "", last_run: d(0), contacted: ALL.filter(l => l.status === "contacted").length,
     running: RUN.running, side_running: false, counts: counts(),
     icp: {summary: "Example client: B2B software companies selling to finance teams at mid market firms, with a leader who is happy to be the face.",
       target_podcast: 50, target_hiring: 50, presets: {}, hiring_roles: ["enterprise account executive", "content marketing manager"],

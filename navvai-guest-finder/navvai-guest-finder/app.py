@@ -1543,7 +1543,8 @@ def public_client(c):
         if l.get("signal_kind"):
             counts.setdefault("signals", {}).setdefault(st, 0)
             counts["signals"][st] += 1
-    return {"signals": signals_for(c), "signal_kinds": {k: v[0] for k, v in lanes.SIGNALS.items()},
+    rel = relevant_signals(c)
+    return {"signals": [k for k in signals_for(c) if k in rel], "signal_kinds": {k: lanes.SIGNALS[k][0] for k in rel},
             "id": c["id"], "name": c["name"], "icp": c["icp"], "last_run": c.get("last_run", ""), "website": c.get("website", ""),
             "instantly": {"has_key": bool(key) or bool(os.environ.get("INSTANTLY_API_KEY")),
                           "key_hint": ("..." + key[-4:]) if key else ("from Render" if os.environ.get("INSTANTLY_API_KEY") else ""),
@@ -2514,6 +2515,15 @@ def lead_lookup(token):
                 bits.append("Replied")
             if l.get("approval"):
                 bits.append("Client approval: " + l["approval"])
+            sig = _buying_signal(l)
+            if sig and sig != "No buying signal":
+                ev = l.get("signal_event") or ""
+                if not ev and (l.get("fit_note") or "").lower().startswith("signal:"):
+                    ev = l["fit_note"].split(".", 1)[0][7:].strip()
+                bits.append(f"BUYING SIGNAL: {sig}" + (f" ({ev})" if ev and ev.lower() != sig.lower() else "")
+                            + ". Internal only: use it on the call, never say how we know")
+            if l.get("fit_note"):
+                bits.append("Fit note: " + l["fit_note"][:300])
             if l.get("hiring_for"):
                 bits.append(f"Hiring for {l['hiring_for']}")
             if l.get("group"):
@@ -2889,7 +2899,8 @@ def run(cid):
     like = [str(x).strip() for x in (body.get("like") or []) if str(x).strip()][:40]
     if like:
         which = ["companies"]
-    signals = [k for k in (body.get("signals") or []) if k in lanes.SIGNALS]
+    rel = relevant_signals(client_or_404(cid))
+    signals = [k for k in (body.get("signals") or []) if k in lanes.SIGNALS and k in rel]
     if body.get("signals") is not None:
         if not signals:
             return jsonify(error="Tick at least one signal"), 400
@@ -4377,6 +4388,15 @@ def signal_from_note(note):
         return {}
     said = enrich.norm(m.group(1))
     best = None
+    for k, v in lanes.SIGNALS.items():  # the exact signal name first
+        lab = enrich.norm(v[0])
+        if said == lab or said.startswith(lab) or (len(said) > 8 and lab.startswith(said)):
+            return {"signal_kind": k, "signal_label": v[0]}
+    said = re.sub(r"\bmarketing\b", "mktg", said)
+    if "grant" in said:
+        return {"signal_kind": "water_grants", "signal_label": lanes.SIGNALS["water_grants"][0]}
+    if "mktg" in said or re.search(r"\b(cmo|cro|head of sales|vp sales)\b", said):
+        return {"signal_kind": "new_gtm_leader", "signal_label": lanes.SIGNALS["new_gtm_leader"][0]}
     for k, v in lanes.SIGNALS.items():
         lab = enrich.norm(v[0])
         if said == lab or lab.startswith(said) or said.startswith(lab) or \
@@ -4384,7 +4404,11 @@ def signal_from_note(note):
                 (k == "new_market" and ("market" in said or "office" in said)) or (k == "tradeshow" and ("trade" in said or "exhibit" in said)) or \
                 (k == "acquisition" and ("bought" in said or "acqui" in said)) or (k == "launch" and "launch" in said) or \
                 (k == "funding" and ("fund" in said or "raised" in said)) or (k == "breach" and "breach" in said) or \
-                (k == "deal_hiring" and "deal work" in said) or (k == "deal_services" and "deal services" in said):
+                (k == "deal_hiring" and "deal work" in said) or (k == "deal_services" and "deal services" in said) or \
+                (k == "new_gtm_leader" and ("marketing" in said or "sales" in said)) or \
+                (k == "new_ai_leader" and " ai" in " " + said) or (k == "new_tech_leader" and ("technology leader" in said or "cio" in said or "cto" in said or "ciso" in said)) or \
+                (k == "ehr_move" and ("records" in said or "ehr" in said or "epic" in said)) or \
+                (k == "partner_programme" and ("partner" in said or "integrator list" in said)) or (k == "water_grants" and "grant" in said):
             best = k
             break
     return {"signal_kind": best, "signal_label": lanes.SIGNALS[best][0]} if best else {}
@@ -5089,11 +5113,11 @@ DAILY_APIFY_MONTH_USD = float(os.environ.get("DAILY_APIFY_MONTH_USD", "15"))
 # shows, acquisitions and so on, see lanes.SIGNALS), 20 good fit companies a day each, with the speakers there found.
 DAILY_SIGNALS = [x.strip() for x in os.environ.get("DAILY_SIGNALS", "Navvai,Protected Harbor,Skyrelis,SitePro,TradeGauge").split(",") if x.strip()]
 DAILY_SIGNALS_N = int(os.environ.get("DAILY_SIGNALS_N", "20"))
-SIGNAL_DEFAULTS = {  # which signals each client's daily run looks for; change them on the Signals card
-    "navvai": ["quiet_podcast", "funding", "tradeshow", "acquisition", "new_market", "launch"],
-    "protected harbor": ["breach", "funding", "acquisition", "new_market", "launch"],
-    "skyrelis": ["funding", "launch", "new_market", "acquisition", "tradeshow"],
-    "sitepro": ["rollup", "tradeshow", "new_market", "acquisition", "launch"],
+SIGNAL_DEFAULTS = {  # the signals that fit each client's ICP (dg, 1 Jan 2027: weak ones dropped, missing ones added)
+    "navvai": ["quiet_podcast", "funding", "tradeshow", "new_market", "launch"],
+    "protected harbor": ["breach", "acquisition", "new_tech_leader", "ehr_move", "funding", "new_market"],
+    "skyrelis": ["launch", "funding", "new_market", "new_ai_leader"],
+    "sitepro": ["rollup", "new_market", "partner_programme", "water_grants", "tradeshow", "launch"],
     "tradegauge": ["deal_hiring", "deal_services", "acquisition"],
 }
 HIRING_CAP_OVERRIDE = {}
@@ -5198,6 +5222,15 @@ def daily_companies_loop():
         time.sleep(600)
 
 
+GENERAL_SIGNALS = ["funding", "tradeshow", "acquisition", "new_market", "launch"]
+
+
+def relevant_signals(c):
+    """Only the signals that fit this client's ICP show on its Signals card (dg, 1 Jan 2027): the client's own set,
+    or the general five for a new client."""
+    return SIGNAL_DEFAULTS.get((c.get("name") or "").strip().lower()) or GENERAL_SIGNALS
+
+
 def signals_for(c):
     icp = c.get("icp") or {}
     return [k for k in (icp.get("signals") or SIGNAL_DEFAULTS.get(c.get("name", "").strip().lower()) or
@@ -5207,7 +5240,7 @@ def signals_for(c):
 def daily_signals(cid, nm):
     """One signals run for a client in the daily run. Returns a short line for the report."""
     c = load()["clients"].get(cid) or {}
-    kinds = signals_for(c)
+    kinds = [k for k in signals_for(c) if k in relevant_signals(c)]
     if not kinds or not os.environ.get("SERPER_API_KEY"):
         return "signals skipped (no news search key)"
     print(f"DAILY SIGNALS {nm}: {DAILY_SIGNALS_N}, {kinds}", flush=True)
