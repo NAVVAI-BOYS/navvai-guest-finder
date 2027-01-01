@@ -5127,7 +5127,7 @@ SIGNAL_DEFAULTS = {  # the signals that fit each client's ICP (dg, 1 Jan 2027: w
     "protected harbor": ["breach", "acquisition", "new_tech_leader", "ehr_move", "funding", "new_market"],
     "skyrelis": ["launch", "funding", "new_market", "new_ai_leader"],
     "sitepro": ["rollup", "new_market", "partner_programme", "water_grants", "tradeshow", "launch"],
-    "tradegauge": ["deal_hiring", "deal_services", "acquisition"],
+    "tradegauge": ["deal_hiring", "deal_services", "acquisition", "pe_backed_cpa"],
 }
 HIRING_CAP_OVERRIDE = {}
 HIRING_SPENT = {}
@@ -5385,6 +5385,10 @@ def signal_check_all_v1():
     if data.get("signal_check_v1"):
         return
     out = []
+    for c in data["clients"].values():  # TradeGauge's new signal goes on even if its card was saved before (1 Jan 2027)
+        sv = (c.get("icp") or {}).get("signals")
+        if (c.get("name") or "").strip().lower() == "tradegauge" and isinstance(sv, list):
+            sv[:] = [k for k in sv if k != "closed_deals"] + [k for k in ("pe_backed_cpa",) if k not in sv]
     for cid, c in list(data["clients"].items()):
         st = signal_check(cid)
         out.append(f"{c.get('name', cid)}: {signal_check_report(st)}")

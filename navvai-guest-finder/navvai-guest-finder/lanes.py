@@ -1025,6 +1025,7 @@ SIGNALS = {
     "new_ai_leader": ("New head of AI", "appointed or created a head of AI, chief AI officer, VP of AI or AI governance lead", "news", "qdr:m"),
     "ehr_move": ("Moving to a new patient records system", "announced or went live on a new EHR or patient records system, for example an Epic or Oracle Health go live", "news", "qdr:y"),
     "partner_programme": ("Joined a partner programme", "became a certified or premier integrator, or joined a technology partner programme (for example Inductive Automation, Ignition)", "news", "qdr:y"),
+    "pe_backed_cpa": ("Private equity backed accounting firm", "an accounting or CPA firm received a private equity investment, took on a private equity partner or joined a private equity backed platform", "news", "qdr:y"),
     "water_grants": ("Won grant funded water work", "a water or wastewater integrator or engineering firm won a project funded by a grant, state revolving fund or infrastructure programme", "news", "qdr:y"),
 }
 
