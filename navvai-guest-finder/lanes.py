@@ -1003,3 +1003,104 @@ def run_companies(icp, log, used_queries, seen_domains, n_queries=30):
                 add(name, site, label, url)
     log(f"Companies: {len(found)} new companies ({len(lists_u)} list pages read)")
     return list(found.values())
+
+
+# Buying signals (dg, 1 Jan 2027): companies in the ICP that have just had an event that makes them likely to buy.
+# Each kind is found in Google News through Serper (or, for podcasts gone quiet, from Apple Podcasts), then the
+# company goes through the same website check and ICP score as the companies lane, and the speakers there are found.
+SIGNALS = {
+    "funding": ("Raised funding", "a new funding round, investment or growth capital in the last few months", "news", "qdr:m"),
+    "tradeshow": ("Exhibiting or sponsoring at a trade show", "named as an exhibitor or sponsor at an upcoming or recent trade show or conference", "news", "qdr:m"),
+    "acquisition": ("Bought a company", "acquired or merged with another company (the buyer, not the company sold)", "news", "qdr:m"),
+    "new_market": ("Entering a new market", "opened a new office, branch or location, or expanded into a new region or market", "news", "qdr:m"),
+    "launch": ("Product launch", "launched or announced a new product, service or platform", "news", "qdr:m"),
+    "breach": ("Reported a data breach", "disclosed a data breach, ransomware attack or cyber incident, for example one reported to HHS", "news", "qdr:m"),
+    "deal_hiring": ("Hiring for deal work", "hiring for transaction advisory, quality of earnings, due diligence or M&A services roles", "news", "qdr:m"),
+    "deal_services": ("New deal services practice", "launched or grew a transaction advisory, quality of earnings or M&A services practice, or hired a partner to lead one", "news", "qdr:y"),
+    "rollup": ("Roll up in water and pump distribution", "a water, wastewater or pump distributor, rep firm or integrator buying regional firms or being bought into a platform", "news", "qdr:y"),
+    "quiet_podcast": ("Company podcast gone quiet", "a company podcast with no new episode for two months or more", "podcast", ""),
+}
+
+
+def run_signals(icp, log, kinds, used_queries, seen_domains, n_queries=8):
+    """One round of the signals lane across the kinds asked for. Returns new company leads (not yet scored)."""
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import date, timedelta
+    from store import norm_domain as nd
+    summary = icp.get("summary", "")
+    found = {}
+
+    def add(company, domain, kind, event, url, when=""):
+        d = nd(domain)
+        if not d or "." not in d or d in seen_domains or d in found or any(b in d for b in sources.NOT_COMPANY_SITES):
+            return
+        label = SIGNALS[kind][0]
+        found[d] = {"lane": "hiring", "source": "companies", "key": "c:" + d, "name": "", "title": "",
+                    "company": company or d, "domain": d, "linkedin": "", "employees": "", "industry": "", "about": "",
+                    "hq": "", "job_locations": [], "hiring_for": "", "open_roles": 0,
+                    "invite": list(icp.get("company_invite") or COMPANY_INVITE), "last_seen": when,
+                    "signal_kind": kind, "signal_label": label, "signal_event": event,
+                    "evidence": [{"label": (event or label)[:120], "url": url, "date": when}], "checks": {}}
+
+    for kind in kinds:
+        if kind not in SIGNALS:
+            continue
+        label, hint, mode, when = SIGNALS[kind]
+        if mode == "podcast":
+            terms = (icp.get("podcast_topics") or icp.get("topics") or [])[:8] or [summary[:60]]
+            cutoff_old = (date.today() - timedelta(days=60)).isoformat()
+            cutoff_dead = (date.today() - timedelta(days=730)).isoformat()
+            shows = []
+            for t in terms:
+                try:
+                    shows += sources.search_shows(t, "us", 50)
+                except Exception:  # noqa: BLE001
+                    pass
+            quiet = [s for s in shows if s.get("latest") and cutoff_dead < s["latest"] < cutoff_old and (s.get("episodes") or 0) >= 5
+                     and s.get("author")]
+            seen_a = set()
+            quiet = [s for s in quiet if not (s["author"].lower() in seen_a or seen_a.add(s["author"].lower()))][:40]
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                for s, site in zip(quiet, pool.map(lambda x: sources.serper_find_website(x["author"]), quiet)):
+                    if site:
+                        add(s["author"], site, kind, f"Podcast {s['name'][:60]} quiet since {s['latest']}", s.get("url", ""), s["latest"])
+            log(f"Signals, {label}: {len(quiet)} quiet company shows checked")
+            continue
+        avoid = [q for q in used_queries if q.startswith(kind + ":")]
+        qs = sources.claude_signal_queries(summary, label, hint, [a.split(":", 1)[1] for a in avoid], n_queries)
+        used_queries += [kind + ":" + q for q in qs]
+
+        def news(q):
+            try:
+                return q, sources.serper_news(q, 20, when) or []
+            except sources.SourceError:
+                return q, []
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            got = list(pool.map(news, qs))
+        results, seen_links = [], set()
+        for q, res in got:
+            for r in res:
+                if r["link"] not in seen_links:
+                    seen_links.add(r["link"])
+                    results.append(r)
+        batches = [results[i:i + 25] for i in range(0, len(results), 25)]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            reads = list(pool.map(lambda b: (b, sources.claude_signal_events(b, summary, label, hint)), batches))
+        need_site = []
+        before = len(found)
+        for b, rows in reads:
+            for row in rows:
+                r = b[row["i"]]
+                ev = row["event"] + (f" ({r.get('source')}, {r.get('date')})" if r.get("source") else "")
+                if row["website"]:
+                    add(row["company"], row["website"], kind, ev, r["link"], r.get("date", ""))
+                else:
+                    need_site.append((row["company"], ev, r["link"], r.get("date", "")))
+        need_site = need_site[:int(os.environ.get("SIGNAL_NAME_LOOKUPS", "40"))]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for (name, ev, url, dt), site in zip(need_site, pool.map(lambda x: sources.serper_find_website(x[0]), need_site)):
+                if site:
+                    add(name, site, kind, ev, url, dt)
+        log(f"Signals, {label}: {len(qs)} news searches, {len(results)} stories, {len(found) - before} new companies")
+    return list(found.values())

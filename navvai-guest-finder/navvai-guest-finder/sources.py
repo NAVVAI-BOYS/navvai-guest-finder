@@ -89,6 +89,58 @@ def apple_json(url):
             raise
 
 
+def serper_news(query, num=20, when="qdr:m"):
+    """Google News through Serper: [{title, link, snippet, date, source}], newest first. when: qdr:w (week),
+    qdr:m (month), qdr:y (year). About $0.001 a search. None without a key."""
+    key = os.environ.get("SERPER_API_KEY")
+    if not key:
+        return None
+    d = fetch_json("https://google.serper.dev/news", data={"q": query, "num": num, "tbs": when},
+                   headers={"X-API-KEY": key, "Content-Type": "application/json"}, timeout=30)
+    return [{"title": r.get("title", ""), "link": r.get("link", ""), "snippet": r.get("snippet", ""),
+             "date": r.get("date", ""), "source": r.get("source", "")}
+            for r in d.get("news", []) if r.get("link", "").startswith("http")]
+
+
+def claude_signal_queries(icp_summary, kind_label, kind_hint, avoid, n=10):
+    """Google News searches that surface one kind of buying signal among companies in the ICP."""
+    prompt = ("We look for companies that match this profile and have just had this event: " + kind_label + ".\n"
+              "Profile: " + icp_summary[:900] + "\nWhat counts: " + kind_hint + "\n"
+              f"Write {n} short Google News searches (3 to 8 words each) that would find news of this event at companies "
+              "like these. Vary the industry words, places and phrasing. Do not repeat any of these earlier searches: "
+              + "; ".join(avoid[-60:]) + '\nReturn only a JSON array of strings.')
+    got = _claude_json(prompt, max_tokens=1200)
+    return [str(q).strip() for q in got or [] if isinstance(q, str) and q.strip()][:n]
+
+
+def claude_signal_events(results, icp_summary, kind_label, kind_hint):
+    """One AI read of news results: which report this event at one company that could match the profile.
+    Returns [{"i", "company", "event", "website"}]. The event is one plain line, e.g. "Raised a $12M Series A"."""
+    if not results:
+        return []
+    lines = "\n".join(f"[{i}] {r['title']} | {r.get('source', '')} {r.get('date', '')} | {r['snippet'][:220]}"
+                      for i, r in enumerate(results))
+    prompt = ("These are news results. Keep only those that report this event: " + kind_label + " (" + kind_hint + "), "
+              "at one named company that could match this profile: " + icp_summary[:800] + "\n"
+              "Leave out very large corporations, governments, lists of many companies and opinion pieces. For each one kept, "
+              "give the company name, the event in one plain line of at most 12 words (for example: Raised a $12M Series A; "
+              "Opened a Houston office; Bought Acme Controls), and the company's own website if the text shows it, else an "
+              'empty string. Return only a JSON array of {"i","company","event","website"}.\n\n' + lines)
+    got = _claude_json(prompt, max_tokens=3000)
+    out = []
+    for g in got or []:
+        if not isinstance(g, dict) or not g.get("company"):
+            continue
+        try:
+            i = int(g.get("i"))
+            results[i]
+        except (TypeError, ValueError, IndexError):
+            continue
+        out.append({"i": i, "company": str(g["company"]).strip(), "event": str(g.get("event") or "").strip(),
+                    "website": str(g.get("website") or "").strip()})
+    return out
+
+
 def search_shows(term, country="us", limit=40):
     q = urllib.parse.urlencode({"media": "podcast", "term": term, "country": country, "limit": limit})
     data = apple_json(f"https://itunes.apple.com/search?{q}")
@@ -101,6 +153,9 @@ def search_shows(term, country="us", limit=40):
                 "feed": r["feedUrl"],
                 "url": r.get("collectionViewUrl", ""),
                 "genre": r.get("primaryGenreName", ""),
+                "author": r.get("artistName", ""),
+                "latest": (r.get("releaseDate") or "")[:10],  # date of the newest episode
+                "episodes": r.get("trackCount") or 0,
             })
     return shows
 
@@ -1150,7 +1205,24 @@ Return only JSON with these keys:
 Both written as the host, first person plural is fine. Warm and genuine, never gushing. Two separate sentences, never joined into one long one.
 "angles": two or three things we would love them to talk about, as one short phrase list joined with commas and "and", fitting their work. No full stop at the end.
 
+NEVER mention or hint at, anywhere: hiring, job ads, open roles, vacancies, recruiting or growing the team; a data breach, cyber attack, ransomware, security incident, outage, lawsuit or layoffs; a podcast that stopped, paused or went quiet; funding trouble; or how we found them (searches, news, lists, directories). Never write "I noticed you", "I saw you are hiring" or anything that sounds like we have been watching them.
 Rules: plain everyday words, short. No links. No hyphens, en dashes or em dashes. No buzzwords. Never use "stood out", "caught my eye", "reach out", "leverage" or "synergy". Never use their company name in the topic."""
+
+
+# words that must never reach an invite (dg, 1 Jan 2027: "it cant say anything about I noted you hiring, or you had a breach")
+BANNED_IN_INVITE = re.compile(r"\b(hiring|hire[sd]?|hires|recruit\w*|job ads?|jobs?|vacanc\w*|open roles?|openings?|headcount|"
+                              r"breach\w*|ransomware|hack(ed|ers?|ing)?|cyber ?attacks?|attacks?|incidents?|outages?|"
+                              r"lawsuits?|layoffs?|laid off|gone quiet|went quiet|paused the show|stopped the show|noticed you)\b", re.I)
+
+
+def invite_is_clean(parts):
+    """True when none of the written parts mention anything in BANNED_IN_INVITE."""
+    return not any(BANNED_IN_INVITE.search(str(v or "")) for v in (parts or {}).values())
+
+
+def clean_background(items):
+    """Drop research facts about hiring, breaches, attacks and the like, so the writer never sees them."""
+    return [x for x in (items or []) if not BANNED_IN_INVITE.search(str(x))]
 
 
 def claude_write_parts(facts):
@@ -1173,8 +1245,14 @@ def claude_write_parts(facts):
         text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
         last = text or f"(no text, stop reason {data.get('stop_reason')})"
         parts = _parse_parts(text)
-        if parts:
+        if parts and invite_is_clean(parts):
             return parts
+        if parts:  # it wrote about something banned: ask again, naming the rule
+            last = "(mentioned a banned subject)"
+            ask += ("\n\nYour last answer mentioned hiring, a job, a breach, an attack or similar. That is never allowed. "
+                    "Write it again about their own experience and work only.")
+    if parts and not invite_is_clean(parts):
+        return {k: ("" if BANNED_IN_INVITE.search(str(v or "")) else v) for k, v in parts.items()}
     raise SourceError("The writer did not return the personal lines. It said: " + last.strip()[:200])
 
 

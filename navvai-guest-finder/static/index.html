@@ -349,6 +349,11 @@ body:not(.running) .log::after{display:none}
 .lane .stat b{font-size:22px}
 .lane .stat span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
 .lane .srcs{margin-top:auto;padding-top:12px}
+.lane-wide{grid-column:1/-1}
+.sigs{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
+.sigs label{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;border:1px solid var(--line,#e3e6ee);background:#fff;font-size:13px;font-weight:600;cursor:pointer}
+.sigs label.on{background:#fff4ec;border-color:#ffb27a;color:#b34d00}
+.sigs input{accent-color:#FF7300}
 </style>
 </head>
 <body>
@@ -423,6 +428,17 @@ body:not(.running) .log::after{display:none}
         </div>
         <div class="stats" data-stats="speakerhiring"></div>
         <div class="srcs" data-srcs="speakerhiring"><span class="src on">Companies in the ICP</span><span class="src on">Podcast and speaker search</span><span class="src on">Careers pages</span></div>
+      </div>
+      <div class="lane lane-wide" data-lane="signals">
+        <h2><span class="dot"></span><span class="lico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h3l3-8 4 16 3-8h7"/></svg></span>Buying signals</h2>
+        <p>Companies in the ICP that just had a moment that makes them likely to buy. Tick the signals, pick how many, and it finds the companies, then the speakers there. The daily run looks for the ticked signals too.</p>
+        <div class="sigs" id="sigPick"></div>
+        <div class="runrow">
+          <label><span class="rl">How many companies with a signal</span><select data-amt="signals" aria-label="How many companies with a signal"></select></label>
+          <button class="btn" data-run="signals">Find signals</button>
+        </div>
+        <div class="stats" data-stats="signals"></div>
+        <div class="srcs" data-srcs="signals"><span class="src on">Google News</span><span class="src on">Apple Podcasts</span><span class="src on">AI fit check</span><span class="src on">Podcast and speaker search</span></div>
       </div>
     </div>
     <div class="logwrap"><button class="btn small danger" id="stopBtn" type="button" style="display:none">Stop</button><div class="log" id="log"></div></div>
@@ -754,11 +770,11 @@ function renderTop() {
   $("#clientName").textContent = c.name;
   $("#clientIcp").textContent = (c.icp.summary || "No ICP summary yet. Add one under ICP and settings.") + (c.last_run ? ` · Last run ${new Date(c.last_run).toLocaleString()}` : "");
   $("#nCon").textContent = c.contacted ? `(${c.contacted.toLocaleString()})` : "";
-  for (const lane of ["podcast", "hiring", "companies", "speakerhiring"]) {
+  for (const lane of ["podcast", "hiring", "companies", "speakerhiring", "signals"]) {
     const n = (c.counts[lane] || {});
-    if (lane === "companies" || lane === "speakerhiring") {
+    if (lane === "companies" || lane === "speakerhiring" || lane === "signals") {
       const sumOf = o => Object.values(o).reduce((a, b) => a + b, 0);
-      const rows = lane === "speakerhiring" ? [["Found", sumOf(n)], ["Ready to send", n.ready || 0], ["Sent", n.contacted || 0]]
+      const rows = lane !== "companies" ? [["Found", sumOf(n)], ["Ready to send", n.ready || 0], ["Sent", n.contacted || 0]]
         : [["New", n.new || 0], ["Ready to send", n.ready || 0], ["Sent", n.contacted || 0]];
       $(`[data-stats="${lane}"]`).innerHTML = rows
         .map(([l, v]) => `<div class="stat"><b data-count="${v}">${v.toLocaleString()}</b><span>${l}</span></div>`).join("");
@@ -785,7 +801,14 @@ function renderTop() {
   $("#shDesc").textContent = pm ? "Speakers and podcast guests at companies that could partner with this client."
     : "Speakers and podcast guests at ICP companies hiring for the work this client helps with.";
   $("#shBtn").textContent = pm ? "Find speaker partners" : "Find speaker hiring";
-  if (S.amtFor !== c.id) { $(`[data-amt="companies"]`).value = "100"; $(`[data-amt="speakerhiring"]`).value = "50"; }
+  if (S.amtFor !== c.id) { $(`[data-amt="companies"]`).value = "100"; $(`[data-amt="speakerhiring"]`).value = "50"; $(`[data-amt="signals"]`).value = "20"; }
+  if (S.sigFor !== c.id) {  // the signal ticks: the client's saved ones, or this client's defaults
+    S.sigFor = c.id;
+    const on = new Set(c.signals || []);
+    $("#sigPick").innerHTML = Object.entries(c.signal_kinds || {}).map(([k, t]) =>
+      `<label class="${on.has(k) ? "on" : ""}"><input type="checkbox" value="${esc(k)}" ${on.has(k) ? "checked" : ""}> ${esc(t)}</label>`).join("");
+    $$("#sigPick input").forEach(i => i.onchange = () => i.parentElement.classList.toggle("on", i.checked));
+  }
   S.amtFor = c.id;
   syncSegs();
   $("#findBtn").title = src.emails ? "Find verified emails with Anymailfinder" : "Add ANYMAILFINDER_API_KEY in Render to find emails here";
@@ -851,8 +874,8 @@ function selectLane(lane) {
   // Speaker hiring is a view of the podcast list: same leads and buttons, only people with a live job and an appearance
   $$(".lane").forEach(x => x.classList.toggle("on", x.dataset.lane === lane));
   S.shv = lane === "speakerhiring" ? "sh" : ""; if (lane === "speakerhiring") { lane = "podcast"; S.lane = "podcast"; S.co = ""; S.sel = new Set(); loadLeads(); return; }
-  S.lane = lane === "companies" ? "hiring" : lane; S.sel = new Set();
-  if (lane === "companies") S.co = "list"; else if (lane === "hiring") S.co = "all";
+  S.lane = (lane === "companies" || lane === "signals") ? "hiring" : lane; S.sel = new Set();
+  if (lane === "companies") S.co = "list"; else if (lane === "signals") S.co = "sig"; else if (lane === "hiring") S.co = "all";
   $$(".lane").forEach(x => x.classList.toggle("on", x.dataset.lane === lane));
   loadLeads();
 }
@@ -875,10 +898,16 @@ $$("[data-run]").forEach(b => b.onclick = async () => {
   selectLane(lane);
   try {
     // Speaker hiring: a companies run, which then goes on by itself to the speakers there and their careers pages
-    const runLane = lane === "speakerhiring" ? "companies" : lane;
-    await api(`/api/clients/${S.cid}/run`, {method: "POST", json: {lanes: [runLane], amounts: {[runLane]: +$(`[data-amt="${lane}"]`).value}, preset: S.preset}});
+    const runLane = (lane === "speakerhiring" || lane === "signals") ? "companies" : lane;
+    const body = {lanes: [runLane], amounts: {[runLane]: +$(`[data-amt="${lane}"]`).value}, preset: S.preset, card: lane};
+    if (lane === "signals") {
+      body.signals = $$("#sigPick input:checked").map(i => i.value);
+      body.amounts = {signals: +$(`[data-amt="signals"]`).value};
+      if (!body.signals.length) return toast("Tick at least one signal");
+    }
+    await api(`/api/clients/${S.cid}/run`, {method: "POST", json: body});
     const ps = (client().icp.presets || {})[S.preset];
-    startPoll("Finding " + ({podcast: "podcast guests and speakers", hiring: "hiring companies", companies: "companies in the ICP", speakerhiring: "speaker hiring: companies first, then the speakers there and who is hiring"})[lane] + (ps ? ` (${ps.label})` : ""));
+    startPoll("Finding " + ({podcast: "podcast guests and speakers", hiring: "hiring companies", companies: "companies in the ICP", speakerhiring: "speaker hiring: companies first, then the speakers there and who is hiring", signals: "companies with a buying signal, then the speakers there"})[lane] + (ps ? ` (${ps.label})` : ""));
   } catch (e) { toast(e.message); }
 });
 $("#stopBtn").onclick = async () => {
@@ -909,7 +938,8 @@ function pollRun() {
 // ---------------------------------------------------------------- leads
 const FILTERS = [["new", "New"], ["runs", "Scheduled runs"], ["uploaded", "Uploaded"], ["past", "Past contacts"], ["awaiting", "Awaiting approval"], ["approved", "Approved"], ["ready", "Ready to send"], ["no_email", "No email found"], ["contacted", "Sent"], ["exported", "Exported"], ["skipped", "Skipped"], ["all", "All"]];
 function leadType(l) {
-  if (l.lane === "hiring") return l.source === "companies" ? ["Company in the ICP", "t-hire"] : ["Hiring company", "t-hire"];
+  if (l.lane === "hiring") return l.signal_kind ? ["Signal: " + (l.signal_label || "buying signal"), "t-hire"]
+    : l.source === "companies" ? ["Company in the ICP", "t-hire"] : ["Hiring company", "t-hire"];
   const parts = [l.shows ? "Podcast guest" : "", l.events ? "speaker" : "", l.posts ? "in the media" : ""].filter(Boolean);
   if (parts.length > 1) return [parts.join(", ").replace(/^./, c => c.toUpperCase()).replace(/, ([^,]*)$/, " and $1"), "t-both"];
   if (l.events) return ["Event speaker", "t-spk"];
@@ -924,7 +954,7 @@ function renderLaneTabs() {
   $("#laneTabs").innerHTML = `<button data-lt="podcast" class="${S.lane !== "hiring" && S.shv !== "sh" ? "on" : ""}">Podcast guests and speakers <i>${tot("podcast")}</i></button>`
     + `<button data-lt="speakerhiring" class="${S.shv === "sh" ? "on" : ""}" title="Leaders who speak in public at a company hiring for the work the client helps with">${(c.icp || {}).partners_only ? "Speaker partners" : "Speaker hiring"} <i>${tot("speakerhiring")}</i></button>`
     + `<button data-lt="hiring" class="${S.lane === "hiring" ? "on" : ""}">Companies <i>${tot("hiring")}</i></button>`
-    + (S.lane === "hiring" ? `<span class="subtype">Show: ${[["all", "All"], ["hire", "Hiring"], ["list", "In the ICP"]].map(([v, t]) =>
+    + (S.lane === "hiring" ? `<span class="subtype">Show: ${[["all", "All"], ["hire", "Hiring"], ["list", "In the ICP"], ["sig", "Signals"]].map(([v, t]) =>
         `<button data-co="${v}" class="${(S.co || "all") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : "")
     + (S.lane !== "hiring" ? `<span class="subtype">Show: ${[["all", "All"], ["pod", "Podcast guests"], ["spk", "Event speakers"], ["post", "Writers, posters and media"]].map(([v, t]) =>
         `<button data-sub="${v}" class="${(S.sub || "all") === v ? "on" : ""}">${t}</button>`).join("")}</span>` : "")
@@ -1071,7 +1101,7 @@ function visibleLeads() {
     && ((S.cty || "usca") === "all" || ((S.cty || "usca") === "usca" ? ctry(l) !== "other" : ctry(l) === S.cty))
     && (!isP || !S.sub || S.sub === "all" || (S.sub === "pod" ? l.shows : S.sub === "post" ? l.posts : l.events))
     && (!S.minScore || (l.score || 0) >= S.minScore)
-    && (isP || !S.co || S.co === "all" || (S.co === "list" ? l.source === "companies" : l.source !== "companies"))
+    && (isP || !S.co || S.co === "all" || (S.co === "sig" ? !!l.signal_kind : S.co === "list" ? (l.source === "companies" && !l.signal_kind) : l.source !== "companies"))
     && (!S.seg || S.seg === "all" || (S.seg === "list" ? onList(l) : S.seg === "other" ? !["partner", "buyer"].includes(l.segment) : l.segment === S.seg))));
 }
 
@@ -1278,7 +1308,7 @@ $("#resultsBtn").onclick = async () => {
   try {
     const r = await api(`/api/clients/${S.cid}/source-results`);
     const tbl = (rows, head) => rows.length ? `<h3 style="margin:16px 0 6px">${head}</h3><table class="rt"><tr><th></th><th>Found</th><th>Skipped</th><th>Sent</th><th>Replied</th><th>Reply rate</th><th>Avg score</th></tr>${rows.map(x => `<tr><td>${esc(x.name)}</td><td>${x.found}</td><td>${x.skipped}</td><td>${x.sent}</td><td>${x.replied}</td><td>${x.reply_rate === null ? "" : x.reply_rate + "%"}</td><td>${x.avg_score ?? ""}</td></tr>`).join("")}</table>` : "";
-    $("#resultsBody").innerHTML = (tbl(r.slices, "By nightly run slice") + tbl(r.signals, "By signal") + tbl(r.shows, "By show or event")) || `<p class="mut">No leads yet.</p>`;
+    $("#resultsBody").innerHTML = (tbl(r.slices, "By nightly run slice") + tbl(r.signals, "By signal") + tbl(r.buying, "By buying signal") + tbl(r.shows, "By show or event")) || `<p class="mut">No leads yet.</p>`;
     $("#resultsModal").style.display = "flex";
   } catch (e) { toast(e.message); }
 };

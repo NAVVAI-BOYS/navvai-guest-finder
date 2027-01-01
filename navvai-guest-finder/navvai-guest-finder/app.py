@@ -1540,7 +1540,11 @@ def public_client(c):
             # the Speaker hiring tab: the same people as the podcast list, shown on their own
             counts.setdefault("speakerhiring", {}).setdefault(st, 0)
             counts["speakerhiring"][st] += 1
-    return {"id": c["id"], "name": c["name"], "icp": c["icp"], "last_run": c.get("last_run", ""), "website": c.get("website", ""),
+        if l.get("signal_kind"):
+            counts.setdefault("signals", {}).setdefault(st, 0)
+            counts["signals"][st] += 1
+    return {"signals": signals_for(c), "signal_kinds": {k: v[0] for k, v in lanes.SIGNALS.items()},
+            "id": c["id"], "name": c["name"], "icp": c["icp"], "last_run": c.get("last_run", ""), "website": c.get("website", ""),
             "instantly": {"has_key": bool(key) or bool(os.environ.get("INSTANTLY_API_KEY")),
                           "key_hint": ("..." + key[-4:]) if key else ("from Render" if os.environ.get("INSTANTLY_API_KEY") else ""),
                           "podcast_campaign": inst.get("podcast_campaign", ""),
@@ -1927,15 +1931,17 @@ def companies_until_target(cid, icp, log, already_good=0, pool_keys=()):
     leads_now = data["leads"].get(cid, {})
     idx = contacted_index(cid)
     seen = {l.get("domain") for l in leads_now.values() if l.get("domain")} | {k[2:] for k in pool_keys if k.startswith("c:")}
-    used = list((preset_home(cid, icp) or {}).get("company_queries_used") or [])
+    sig = icp.get("_signals")
+    qkey = "signal_queries_used" if sig else "company_queries_used"
+    used = list((preset_home(cid, icp) or {}).get(qkey) or [])
     good, dry, out = already_good, 0, []
-    rounds = int(os.environ.get("COMPANY_MAX_ROUNDS", "15"))
+    rounds = int(os.environ.get("SIGNAL_MAX_ROUNDS", "6") if sig else os.environ.get("COMPANY_MAX_ROUNDS", "15"))
     for n in range(1, rounds + 1):
         if RUNS.get(cid, {}).get("stop"):
             log("Companies: stopped by you")
             break
         log(f"Companies round {n}: {good} of {want} good fits so far")
-        got = lanes.run_companies(icp, log, used, seen)
+        got = lanes.run_signals(icp, log, sig, used, seen) if sig else lanes.run_companies(icp, log, used, seen)
         seen.update(r["domain"] for r in got)
         fresh = [r for r in got if not is_contacted(r, idx)]
         if fresh:
@@ -1954,7 +1960,7 @@ def companies_until_target(cid, icp, log, already_good=0, pool_keys=()):
         d2 = load()
         home = preset_home(cid, icp)
         if home is not None:
-            home["company_queries_used"] = used[-400:]
+            home[qkey] = used[-400:]
             # the good companies also feed the podcast search, so speakers at them are found and put first
             names = [f"{r['company']} ({r['domain']})" for r in out if r.get("score", 0) >= floor and counts_toward(r, icp)]
             home["found_companies"] = list(dict.fromkeys((home.get("found_companies") or []) + names))[-600:]
@@ -2029,8 +2035,9 @@ def preset_home(cid, icp):
     return (c.get("icp", {}).get("presets") or {}).get(p) if p else c.get("icp")
 
 
-def do_run(cid, which, amount=None, like=None, preset=None):
-    """amount: one number for every lane, or {"podcast": n, "hiring": n}"""
+def do_run(cid, which, amount=None, like=None, preset=None, signals=None):
+    """amount: one number for every lane, or {"podcast": n, "hiring": n}. signals: a companies run that looks for
+    these buying signals (lanes.SIGNALS) instead of plain ICP matches."""
     run_id = new_id()
     RUNS[cid] = {"running": True, "log": [], "started": now(), "run_id": run_id}
     log_lines = RUNS[cid]["log"]
@@ -2063,9 +2070,12 @@ def do_run(cid, which, amount=None, like=None, preset=None):
             icp["_preset"] = preset
             log(f"Using the {pre['label']} ICP")
         group = pre["label"] if pre else ""
+        if signals:
+            icp["_signals"] = [k for k in signals if k in lanes.SIGNALS]
+            log("Signals: looking for " + ", ".join(lanes.SIGNALS[k][0].lower() for k in icp["_signals"]))
         if isinstance(amount, dict):
             for lane, n in amount.items():
-                icp[f"target_{'hiring' if lane == 'companies' else lane}"] = n
+                icp[f"target_{'hiring' if lane in ('companies', 'signals') else lane}"] = n
         elif amount:
             for lane in LANES:
                 icp[f"target_{lane}"] = amount
@@ -2101,6 +2111,8 @@ def do_run(cid, which, amount=None, like=None, preset=None):
             RUNS[cid]["t_podcast"] = time.time()
         if "companies" in which and not RUNS.get(cid, {}).get("stop"):
             pool_h = [r for r in pooled["hiring"] if r.get("source") == "companies"]
+            if icp.get("_signals"):
+                pool_h = [r for r in pool_h if r.get("signal_kind") in icp["_signals"]]  # only companies with a signal count
             ready = sum(1 for r in pool_h if r.get("score", 0) >= floor0 and counts_toward(r, icp))
             if ready >= target_for(icp, "hiring"):
                 log(f"Companies: {ready} good fits are waiting from earlier runs, enough for this run")
@@ -2645,6 +2657,7 @@ def import_rows(cid, rows, source_name):
             # why the run picked them: shown on the card, never written into the email
             "signal": _col(raw, "signal") or (_col(raw, "group") if _col(raw, "group") in ("Speaker hiring", "Hiring") else ""),
             "fit_note": _col(raw, "fit_note"),
+            **signal_from_note(_col(raw, "fit_note")),
             # imports wait in Uploaded: scored, emails found and written there, then moved to Ready to send by hand
             "status": "uploaded", "first_seen": now(), "updated": now(), "notes": "",
         }
@@ -2872,17 +2885,27 @@ def run(cid):
             vals = [0]
         if any(v not in AMOUNTS for v in vals):
             return jsonify(error="Pick 20, 50, 100, 250, 500 or 1000"), 400
-        amount = {k: int(v) for k, v in amount.items() if k in LANES or k == "companies"} if isinstance(amount, dict) else int(amount)
+        amount = {k: int(v) for k, v in amount.items() if k in LANES or k in ("companies", "signals")} if isinstance(amount, dict) else int(amount)
     like = [str(x).strip() for x in (body.get("like") or []) if str(x).strip()][:40]
     if like:
         which = ["companies"]
+    signals = [k for k in (body.get("signals") or []) if k in lanes.SIGNALS]
+    if body.get("signals") is not None:
+        if not signals:
+            return jsonify(error="Tick at least one signal"), 400
+        which = ["companies"]
+        if isinstance(amount, dict) and "signals" in (body.get("amounts") or {}):
+            amount = {"companies": int(body["amounts"]["signals"])}
+        with store._lock:  # remember the ticks, so the daily run looks for the same signals
+            load()["clients"][cid]["icp"]["signals"] = signals
+            save()
     preset = body.get("preset") or None
     presets = client_or_404(cid)["icp"].get("presets") or {}
     if presets and preset not in presets:
         return jsonify(error="Pick " + " or ".join(p["label"] for p in presets.values()) + " first"), 400
     if RUNS.get(cid, {}).get("running"):
         return jsonify(error="A run is already going for this client"), 409
-    t = threading.Thread(target=do_run, args=(cid, which, amount, like, preset), daemon=True)
+    t = threading.Thread(target=do_run, args=(cid, which, amount, like, preset, signals or None), daemon=True)
     t.start()
     return jsonify(started=True)
 
@@ -3884,13 +3907,16 @@ def invite_facts(c, l, p):
         found = "; ".join(f"{e.get('label')}" + (f" ({e.get('date')})" if e.get("date") else "") for e in ev[:3])
         kinds = [k for k, n in (("podcast guest", l.get("shows")), ("event speaker", l.get("events"))) if n]
         found = ("Seen as " + " and ".join(kinds) + ": " if kinds else "") + found
+        if sources.BANNED_IN_INVITE.search(found):
+            found = "; ".join(f"{e.get('label')}" for e in ev[:3] if not sources.BANNED_IN_INVITE.search(e.get("label") or ""))
     return {
         "show": icp.get("invite_show"), "sender": icp.get("invite_sender"),
         "guest line": icp.get("invite_guests"), "ask": icp.get("invite_ask") or "Open to a quick call next week?",
         "first_name": first, "their title": p.get("title") or l.get("title"), "their company": l.get("company"),
         "what the company does": l.get("what_they_do") or (l.get("about") or "")[:300],
         "why we found them": found,
-        "our note on them": l.get("opening_line") if l.get("source") == "import" else "",
+        "our note on them": (l.get("opening_line") if l.get("source") == "import" and
+                             not sources.BANNED_IN_INVITE.search(l.get("opening_line") or "") else ""),
         "who the show is for": icp.get("summary"),
         "never mention": avoid,
     }
@@ -3934,7 +3960,7 @@ def build_invite(icp, l, p, subject_t=None, body_t=None, parts=None):
                 bg = []
             p["background"] = bg  # kept, so a rewrite or preview does not pay for the same research twice
             Wallet().add(RESEARCH_COST)
-        facts["their background"] = "; ".join(bg)
+        facts["their background"] = "; ".join(sources.clean_background(bg))
     parts = sources.claude_write_parts(facts)
     if parts is None:
         return None
@@ -4343,6 +4369,33 @@ def _slice_name(l):
     return {"hiring": "App search: hiring", "companies": "App search: companies"}.get(l.get("source") if l.get("source") == "companies" else l.get("lane"), "App search: podcasts and speakers")
 
 
+def signal_from_note(note):
+    """Nightly scheduled runs write a buying signal at the start of the fit note ("Signal: Raised funding, Dec 2026.").
+    Read it back into the same fields the Signals lane uses, so results can be compared signal by signal."""
+    m = re.match(r"\s*signal:\s*([^,.]+)", note or "", re.I)
+    if not m:
+        return {}
+    said = enrich.norm(m.group(1))
+    best = None
+    for k, v in lanes.SIGNALS.items():
+        lab = enrich.norm(v[0])
+        if said == lab or lab.startswith(said) or said.startswith(lab) or \
+                (k == "rollup" and "roll" in said) or (k == "quiet_podcast" and "podcast" in said) or \
+                (k == "new_market" and ("market" in said or "office" in said)) or (k == "tradeshow" and ("trade" in said or "exhibit" in said)) or \
+                (k == "acquisition" and ("bought" in said or "acqui" in said)) or (k == "launch" and "launch" in said) or \
+                (k == "funding" and ("fund" in said or "raised" in said)) or (k == "breach" and "breach" in said) or \
+                (k == "deal_hiring" and "deal work" in said) or (k == "deal_services" and "deal services" in said):
+            best = k
+            break
+    return {"signal_kind": best, "signal_label": lanes.SIGNALS[best][0]} if best else {}
+
+
+def _buying_signal(l):
+    if l.get("signal_kind") in lanes.SIGNALS:
+        return lanes.SIGNALS[l["signal_kind"]][0]
+    return (signal_from_note(l.get("fit_note")) or {}).get("signal_label") or "No buying signal"
+
+
 def source_results(cid, since=""):
     """Found, skipped, sent and replied for each run slice and each show or event, so the runs can lean into what gets yeses."""
     leads = [l for l in load()["leads"].get(cid, {}).values() if (l.get("first_seen") or "") >= since]
@@ -4371,7 +4424,8 @@ def source_results(cid, since=""):
         return sorted(out, key=lambda r: (-(r["reply_rate"] or 0), -r["sent"], -r["found"]))
 
     return {"slices": tally(_slice_name), "shows": tally(_show_name)[:40],
-            "signals": tally(lambda l: l.get("signal") or ("Hiring" if l.get("lane") == "hiring" else "Speaker only"))}
+            "signals": tally(lambda l: l.get("signal") or ("Hiring" if l.get("lane") == "hiring" else "Speaker only")),
+            "buying": tally(_buying_signal)}
 
 
 @app.get("/api/clients/<cid>/source-results")
@@ -4444,6 +4498,7 @@ def weekly_review(token):
             _show_name(l), l.get("fit_note", ""))))
     res = source_results(cid)
     for part, title in (("slices", "RESULTS BY SLICE (all time)"), ("signals", "RESULTS BY SIGNAL (all time)"),
+                        ("buying", "RESULTS BY BUYING SIGNAL (all time)"),
                         ("shows", "RESULTS BY SHOW OR EVENT (all time, top 40)")):
         out += ["", title, "name | found | skipped | sent | replied | reply rate | average score"]
         out += [f"{r['name']} | {r['found']} | {r['skipped']} | {r['sent']} | {r['replied']} | "
@@ -5030,6 +5085,17 @@ DAILY_COMPANIES_HOUR = int(os.environ.get("DAILY_COMPANIES_HOUR", "12"))
 DAILY_HIRING = [x.strip() for x in os.environ.get("DAILY_HIRING", "Navvai,Protected Harbor,Skyrelis,SitePro").split(",") if x.strip()]
 DAILY_HIRING_N = int(os.environ.get("DAILY_HIRING_N", "30"))
 DAILY_APIFY_MONTH_USD = float(os.environ.get("DAILY_APIFY_MONTH_USD", "15"))
+# Daily signals run (dg, 1 Jan 2027): after the companies run, each client's chosen buying signals (funding, trade
+# shows, acquisitions and so on, see lanes.SIGNALS), 20 good fit companies a day each, with the speakers there found.
+DAILY_SIGNALS = [x.strip() for x in os.environ.get("DAILY_SIGNALS", "Navvai,Protected Harbor,Skyrelis,SitePro,TradeGauge").split(",") if x.strip()]
+DAILY_SIGNALS_N = int(os.environ.get("DAILY_SIGNALS_N", "20"))
+SIGNAL_DEFAULTS = {  # which signals each client's daily run looks for; change them on the Signals card
+    "navvai": ["quiet_podcast", "funding", "tradeshow", "acquisition", "new_market", "launch"],
+    "protected harbor": ["breach", "funding", "acquisition", "new_market", "launch"],
+    "skyrelis": ["funding", "launch", "new_market", "acquisition", "tradeshow"],
+    "sitepro": ["rollup", "tradeshow", "new_market", "acquisition", "launch"],
+    "tradegauge": ["deal_hiring", "deal_services", "acquisition"],
+}
 HIRING_CAP_OVERRIDE = {}
 HIRING_SPENT = {}
 
@@ -5068,12 +5134,19 @@ def daily_companies_loop():
                 st["report"] = []
                 save()
                 names = {c["name"].strip().lower(): cid for cid, c in data["clients"].items()}
-                for nm in DAILY_COMPANIES:
+                every = list(dict.fromkeys(DAILY_COMPANIES + DAILY_SIGNALS))
+                for nm in every:
                     cid = names.get(nm.lower())
                     if not cid:
                         st["report"].append(f"{nm}: no such client")
                         continue
                     _wait_idle(cid)
+                    if nm not in DAILY_COMPANIES:  # signals only (TradeGauge)
+                        note = daily_signals(cid, nm)
+                        st = load().setdefault("daily_companies", {})
+                        st.setdefault("report", []).append(f"{nm}: {note}")
+                        save()
+                        continue
                     hire_note = ""
                     partner_led = bool(((data["clients"].get(cid) or {}).get("icp") or {}).get("partners_only"))
                     if partner_led:
@@ -5115,12 +5188,36 @@ def daily_companies_loop():
                     last = [r for r in runs[:3]]
                     newc = sum((r.get("new") or {}).get("hiring", 0) for r in last if "hiring" in (r.get("lanes") or []))
                     newp = sum((r.get("new") or {}).get("podcast", 0) for r in last[:1] if "podcast" in (r.get("lanes") or []))
+                    sig_note = daily_signals(cid, nm) if nm in DAILY_SIGNALS else ""
                     st = load().setdefault("daily_companies", {})
-                    st.setdefault("report", []).append(f"{nm}: {hire_note}{newc} companies, {newp} speakers")
+                    st.setdefault("report", []).append(f"{nm}: {hire_note}{newc} companies, {newp} speakers"
+                                                       + (f", {sig_note}" if sig_note else ""))
                     save()
         except Exception as e:  # noqa: BLE001
             print(f"DAILY COMPANIES error: {e}", flush=True)
         time.sleep(600)
+
+
+def signals_for(c):
+    icp = c.get("icp") or {}
+    return [k for k in (icp.get("signals") or SIGNAL_DEFAULTS.get(c.get("name", "").strip().lower()) or
+                        ["funding", "acquisition", "new_market", "launch"]) if k in lanes.SIGNALS]
+
+
+def daily_signals(cid, nm):
+    """One signals run for a client in the daily run. Returns a short line for the report."""
+    c = load()["clients"].get(cid) or {}
+    kinds = signals_for(c)
+    if not kinds or not os.environ.get("SERPER_API_KEY"):
+        return "signals skipped (no news search key)"
+    print(f"DAILY SIGNALS {nm}: {DAILY_SIGNALS_N}, {kinds}", flush=True)
+    do_run(cid, ["companies"], {"companies": DAILY_SIGNALS_N}, signals=kinds)
+    time.sleep(20)
+    _wait_idle(cid)
+    runs = load()["runs"].get(cid, [])
+    sig_run = next((r for r in runs[:3] if "hiring" in (r.get("lanes") or [])), None)
+    n = (sig_run.get("new") or {}).get("hiring", 0) if sig_run else 0
+    return f"{n} signal companies"
 
 
 def ensure_background():

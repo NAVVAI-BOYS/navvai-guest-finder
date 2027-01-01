@@ -161,51 +161,86 @@
       fit_note: source === "hiring" ? `Hiring a ${job.toLowerCase()} now, so growth is on the agenda.` : "Exhibiting at a finance tech show and selling to controllers.",
       status: "new", first_seen: d(0), score, band: band(score), score_reasons: r, contacts};
   }
-  function makeRun(lane, amount) {
+  // exactly the number picked, in the list that card fills (dg, 31 Dec 2026)
+  const SIG = {funding: "Raised funding", tradeshow: "Exhibiting or sponsoring at a trade show", acquisition: "Bought a company",
+    new_market: "Entering a new market", launch: "Product launch", breach: "Reported a data breach",
+    deal_hiring: "Hiring for deal work", deal_services: "New deal services practice",
+    rollup: "Roll up in water and pump distribution", quiet_podcast: "Company podcast gone quiet"};
+  const SIG_EVENT = {
+    funding: () => `Raised a $${4 + Math.floor(rnd() * 40)}M Series ${pick(["A", "B", "B", "C"])}`,
+    tradeshow: () => `Exhibiting at ${pick(EVENTS)} 2027`,
+    acquisition: () => `Bought ${pick(CO_A)} ${pick(["Systems", "Software", "Analytics", "Partners"])}`,
+    new_market: () => `Opened a new office in ${pick(["Dallas", "Toronto", "Atlanta", "Denver", "Chicago", "London"])}`,
+    launch: () => `Launched ${pick(["an AI close assistant", "a new forecasting product", "a payments API", "a partner portal"])}`,
+    breach: () => "Disclosed a data breach affecting customer records",
+    deal_hiring: () => "Hiring a Quality of Earnings manager",
+    deal_services: () => "Launched a transaction advisory practice",
+    rollup: () => `Joined a national water distribution platform`,
+    quiet_podcast: () => `Company podcast quiet for ${2 + Math.floor(rnd() * 8)} months`};
+  function makeRun(card, amount, kinds) {
+    if (card === "signals") {
+      const k = Math.max(1, Math.min(1000, +amount || 20)), ks = (kinds && kinds.length) ? kinds : ["funding"], out = [];
+      for (let i = 0; i < k; i++) {
+        const c = genCompany("companies"), kind = ks[i % ks.length], ev = SIG_EVENT[kind]();
+        Object.assign(c, {signal_kind: kind, signal_label: SIG[kind], signal_event: ev,
+          evidence: [{label: ev + ` (${pick(["TechCrunch", "Business Wire", "Local news", "PR Newswire", "Trade press"])}, ${1 + Math.floor(rnd() * 25)} days ago)`, url: "#"}],
+          fit_note: "The signal means they are spending and building right now: a good time for a podcast invite."});
+        out.push(c);
+      }
+      return out;
+    }
     const k = Math.max(1, Math.min(1000, +amount || 20));
     const out = [];
-    if (lane === "podcast") { for (let i = 0; i < k; i++) out.push(genPerson(false)); }
-    else if (lane === "hiring") { for (let i = 0; i < k; i++) out.push(genCompany("hiring")); }
-    else {  // companies, and the Speaker hiring card: the companies, then speakers at them
-      for (let i = 0; i < k; i++) out.push(genCompany("companies"));
-      const sp = Math.max(1, Math.round(k * 0.3));
-      for (let i = 0; i < sp; i++) out.push(genPerson(i < Math.max(1, Math.round(sp * 0.4))));
+    for (let i = 0; i < k; i++) {
+      if (card === "podcast") out.push(genPerson(false));
+      else if (card === "speakerhiring") out.push(genPerson(true));
+      else if (card === "hiring") out.push(genCompany("hiring"));
+      else out.push(genCompany("companies"));
     }
+    if (card === "podcast") out.forEach(l => { if (l.signal === "Speaker hiring" && rnd() < 0.5) { delete l.signal; delete l.imported; } });
     return out;
   }
-
   const tabOf = l => l.status;
   function counts() {
     const c = {};
     for (const l of ALL) {
       const lane = l.source === "companies" ? "companies" : l.lane, st = tabOf(l);
       c[lane] = c[lane] || {}; c[lane][st] = (c[lane][st] || 0) + 1;
+      if (l.signal_kind) { c.signals = c.signals || {}; c.signals[st] = (c.signals[st] || 0) + 1; }
       if (lane === "podcast" && l.signal === "Speaker hiring") { c.speakerhiring = c.speakerhiring || {}; c.speakerhiring[st] = (c.speakerhiring[st] || 0) + 1; }
     }
     return c;
   }
-  const CLIENT = () => ({id: "demo", name: "Demo", website: "", last_run: d(0), contacted: ALL.filter(l => l.status === "contacted").length,
+  let SIGS_ON = ["funding", "tradeshow", "acquisition", "launch"];
+  const CLIENT = () => ({signals: SIGS_ON, signal_kinds: SIG, id: "demo", name: "Demo", website: "", last_run: d(0), contacted: ALL.filter(l => l.status === "contacted").length,
     running: RUN.running, side_running: false, counts: counts(),
     icp: {summary: "Example client: B2B software companies selling to finance teams at mid market firms, with a leader who is happy to be the face.",
       target_podcast: 50, target_hiring: 50, presets: {}, hiring_roles: ["enterprise account executive", "content marketing manager"],
       watch_companies: [], countries: ["us", "ca"]},
     instantly: {has_key: false, key_hint: "", podcast_campaign: "", hiring_campaign: "", test_campaign: "", test_email: ""}});
 
-  const RUN = {running: false, started: 0, lines: [], lane: "", found: [], steps: []};
-  function stepsFor(lane, found) {
-    const ppl = found.filter(l => l.lane === "podcast"), sh = ppl.filter(l => l.signal === "Speaker hiring").length;
-    const cos = found.filter(l => l.lane === "hiring").length;
-    if (lane === "podcast") return ["Reading the ICP: B2B software selling to finance teams",
-      "Searching Apple Podcasts and podcast feeds for guests in the ICP", `Found ${ppl.length * 9 + 40} episodes from the last 90 days, reading guest names`,
+  const RUN = {running: false, started: 0, lines: [], lane: "", card: "", found: [], steps: []};
+  function stepsFor(card, found) {
+    const k = found.length, sh = found.filter(l => l.signal === "Speaker hiring").length;
+    if (card === "podcast") return ["Reading the ICP: B2B software selling to finance teams",
+      "Searching Apple Podcasts and podcast feeds for guests in the ICP", `Found ${k * 9 + 40} episodes from the last 90 days, reading guest names`,
       "Searching event speaker pages (finance tech, SaaS growth events)", "Checking each company website and size", "AI fit check against the ICP",
-      `${ppl.length} good fits kept, the rest left out`, "Checking careers pages for live jobs in the client's hiring roles",
-      `Done. New: ${ppl.length} podcast guests and speakers (${sh} Speaker hiring)`];
-    if (lane === "hiring") return [`Pulling job ads for: ${JOBS.slice(0, 2).join(", ").toLowerCase()}`, `Job boards and LinkedIn gave ${cos * 2 + 12} companies`,
-      "Checking company websites and size", "AI fit check against the ICP", `Done. New: ${cos} hiring companies`];
-    return ["Searching directories and exhibitor lists for companies in the ICP", `Found ${cos * 2 + 15} candidate companies`,
-      "Checking websites and size", "AI fit check against the ICP", `${cos} companies kept`,
-      "Next: looking for speakers and podcast guests at these companies and checking who is hiring",
-      `Done. New: ${cos} companies in the ICP and ${ppl.length} speakers at them (${sh} Speaker hiring)`];
+      `${k} good fits kept, the rest left out`, "Checking careers pages for live jobs in the client's hiring roles",
+      `Done. New: ${k} podcast guests and speakers (${sh} of them also Speaker hiring)`];
+    if (card === "speakerhiring") return ["Reading the ICP and the client's hiring roles",
+      `Searching directories and exhibitor lists: ${k * 4 + 30} companies in the ICP`, "Checking which of them are hiring for the client's roles",
+      `${k * 2 + 10} companies hiring, looking for their speakers and podcast guests`, "AI fit check against the ICP",
+      `Done. New: ${k} Speaker hiring leads`];
+    if (card === "signals") {
+      const kinds = [...new Set(found.map(l => l.signal_label))];
+      return ["Reading the ICP and the ticked signals", ...kinds.map(t => `Google News: searching for ${t.toLowerCase()}`),
+        `${k * 3 + 20} stories read, companies pulled out`, "Checking websites and size", "AI fit check against the ICP",
+        "Next: looking for speakers and podcast guests at these companies", `Done. New: ${k} companies with a buying signal`];
+    }
+    if (card === "hiring") return [`Pulling job ads for: ${JOBS.slice(0, 2).join(", ").toLowerCase()}`, `Job boards and LinkedIn gave ${k * 2 + 12} companies`,
+      "Checking company websites and size", "AI fit check against the ICP", `Done. New: ${k} hiring companies`];
+    return ["Searching directories and exhibitor lists for companies in the ICP", `Found ${k * 2 + 15} candidate companies`,
+      "Checking websites and size", "AI fit check against the ICP", `Done. New: ${k} companies in the ICP`];
   }
   const stamp = () => new Date().toTimeString().slice(0, 8);
 
@@ -235,9 +270,10 @@
     if (path === "/api/state") return {clients: [CLIENT()], sources: {apple: true, ai: true, serper: true, podcastindex: true, youtube: true, apify: true, adzuna: true, reed: false, emails: true},
       storage: "disk", alerts: [], alerts_email: false, search_spend: {spent: 0, cap: 150}};
     if (/\/run$/.test(path) && m === "POST") {
-      const lanes = (opts.json || {}).lanes || ["podcast"], lane = lanes[0];
-      const found = makeRun(lane, ((opts.json || {}).amounts || {})[lane]);
-      Object.assign(RUN, {running: true, started: Date.now(), lines: [], lane, found, steps: stepsFor(lane, found)});
+      const j = opts.json || {}, lane = (j.lanes || ["podcast"])[0], card = j.card || lane;
+      const found = makeRun(card, (j.amounts || {})[lane] || (j.amounts || {}).signals, j.signals);
+      if (j.signals) SIGS_ON = j.signals;
+      Object.assign(RUN, {running: true, started: Date.now(), lines: [], lane, card, found, steps: stepsFor(card, found)});
       return {started: true};
     }
     if (/\/run$/.test(path)) return runState();
